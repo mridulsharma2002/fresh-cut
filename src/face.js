@@ -201,3 +201,44 @@ export async function personMask(img) {
     return null;
   }
 }
+
+// Parts of one still frame from the multiclass selfie segmenter (16 MB, loaded
+// once): background, hair, body skin, face skin, clothes, other. Returns canvases
+// the size of `img` whose alpha is the chance of: `person` (anything but room),
+// `hair` (your real hair), `keep` (you minus your hair). Falls back to the small
+// person-only model if the big one can't load.
+let parts = null;
+export function preloadParts() { if (!parts) parts = makeParts(); return parts; }
+async function makeParts() {
+  files = files || (await FilesetResolver.forVisionTasks(BASE + 'wasm'));
+  return ImageSegmenter.createFromOptions(files, {
+    baseOptions: { modelAssetPath: BASE + 'models/selfie_multiclass_256x256.tflite', delegate: 'CPU' },
+    runningMode: 'IMAGE', outputConfidenceMasks: true, outputCategoryMask: false,
+  });
+}
+export async function segmentParts(img) {
+  try {
+    const seg = await preloadParts();
+    const res = seg.segment(img);
+    const ms = res.confidenceMasks;
+    if (!ms || ms.length < 6) throw new Error('no masks');
+    const mw = ms[0].width, mh = ms[0].height;
+    const bg = ms[0].getAsFloat32Array(), hair = ms[1].getAsFloat32Array();
+    const mk = () => { const c = document.createElement('canvas'); c.width = mw; c.height = mh; const g = c.getContext('2d'); return { c, g, id: g.createImageData(mw, mh) }; };
+    const P = mk(), H = mk(), K = mk();
+    const ramp = (x, a, b) => Math.round(Math.min(1, Math.max(0, (x - a) / (b - a))) * 255);
+    for (let i = 0; i < mw * mh; i++) {
+      const person = 1 - bg[i];
+      P.id.data[i * 4 + 3] = ramp(person, 0.35, 0.65);
+      H.id.data[i * 4 + 3] = ramp(hair[i], 0.3, 0.6);
+      K.id.data[i * 4 + 3] = ramp(person - hair[i], 0.35, 0.65);
+    }
+    for (const m of ms) m.close?.();
+    const up = (s) => { s.g.putImageData(s.id, 0, 0); const o = document.createElement('canvas'); o.width = img.width; o.height = img.height; const g = o.getContext('2d'); g.imageSmoothingEnabled = true; g.drawImage(s.c, 0, 0, o.width, o.height); return o; };
+    return { person: up(P), hair: up(H), keep: up(K) };
+  } catch (e) {
+    console.warn('multiclass segmentation unavailable', e);
+    const person = await personMask(img);
+    return person ? { person, hair: null, keep: person } : null;
+  }
+}
