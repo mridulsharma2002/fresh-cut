@@ -50,6 +50,14 @@ export function parseCut(input) {
   if (has(/side ?part|parted|comb ?over/)) base = 'sidepart';
   if (has(/curl|curly|perm|afro|coil/)) base = 'curly';
   if (has(/long|shoulder|flow|surfer|grow(n)? out/)) base = 'long';
+  if (has(/layer/)) base = 'layers';
+  if (has(/waist|very long|mermaid/)) base = 'layers';
+  if (has(/beach wave|long wav|waves/) && !has(/short/)) base = 'waves';
+  if (has(/\bbob\b|\blob\b|chin length|chin-length/)) base = has(/bang|fringe/) ? 'bobbangs' : 'bob';
+  if (has(/pixie/)) base = 'pixie';
+  if (has(/curtain/)) base = 'curtain';
+  if (has(/pony ?tail|\bpony\b|tied back|tied up/)) base = 'ponytail';
+  if (has(/\bbun\b|top ?knot|man ?bun/)) base = 'bun';
   if (has(/mullet|business in the front/)) base = 'mullet';
   const st = { ...STYLES[base] };
   notes.push(`Base: ${st.name}`);
@@ -71,9 +79,17 @@ export function parseCut(input) {
   if (has(/longer on top|long on top|length on top/) && top == null) { st.top = Math.max(st.top, 6); notes.push('Top: longer'); }
   if (has(/messy|tousled|textur/)) { st.messy = Math.max(st.messy, 0.7); notes.push('Texture: messy'); }
   if (has(/neat|clean|sharp/)) st.messy = Math.min(st.messy, 0.15);
-  if (has(/forward|fringe|bangs/) && base !== 'long') { st.comb = 'forward'; notes.push('Styled forward'); }
+  const longish = st.group === 'long';
+  if (has(/curtain/) && base !== 'curtain') { st.bang = 10; st.bangComb = 'curtain'; notes.push('Curtain bangs'); }
+  else if (has(/bangs|fringe/) && longish && !st.bang) { st.bang = 7.5; st.bangComb = 'blunt'; notes.push('Bangs'); }
+  else if (has(/forward|fringe|bangs/) && !longish) { st.comb = 'forward'; notes.push('Styled forward'); }
+  if (has(/waist/)) { st.top = 45; st.side = 42; st.back = 52; notes.push('Waist length'); }
+  if (has(/lob|collarbone/)) { st.top = 22; st.side = 20; st.back = 19; notes.push('Long bob'); }
+  if (has(/middle part|centre part|center part/)) { st.comb = st.comb === 'tie' ? 'tie' : 'part'; notes.push('Middle part'); }
+  if (has(/low pony|low bun/)) { st.tieY = 1.5; notes.push('Tied low'); }
+  if (has(/high pony|high bun/)) { st.tieY = st.tie === 'bun' ? 12 : 8; notes.push('Tied high'); }
   if (has(/spik|up\b|stand/)) { st.comb = 'up'; st.lift = Math.max(st.lift, 0.75); notes.push('Styled up'); }
-  if (base === 'long' && has(/curl|curly|coil/)) { st.curl = 0.5; st.lift = 0.15; notes.push('Curls'); }
+  if (longish && has(/curl|curly|coil/)) { st.curl = 0.5; st.lift = 0.15; notes.push('Curls'); }
   if (has(/wavy|waves/)) { st.curl = Math.max(st.curl, 0.25); notes.push('Wavy'); }
 
   let color = null;

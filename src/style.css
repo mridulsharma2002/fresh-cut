@@ -22,10 +22,6 @@ h1 { font-size: clamp(40px, 11vw, 58px); line-height: .98; margin: 0 0 14px; fon
 #scan { flex-direction: column; align-items: center; justify-content: center; gap: 16px; padding: 20px; }
 .cam { position: relative; width: min(92vw, 420px, calc((100vh - 190px) * 0.75)); aspect-ratio: 3/4; border-radius: 28px; overflow: hidden; background: #ddd5c8; }
 .cam video, .cam canvas { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; transform: scaleX(-1); }
-.ring { position: absolute; inset: 8%; pointer-events: none; }
-.ring svg { width: 100%; height: 100%; transform: rotate(-90deg); }
-.ring circle { fill: none; stroke: rgba(255,255,255,.35); stroke-width: 1.5; }
-.ring #ringFill { stroke: var(--acc); stroke-width: 2.5; stroke-dasharray: 289; stroke-dashoffset: 289; stroke-linecap: round; transition: stroke-dashoffset .1s; }
 .hint { font-weight: 700; font-size: 17px; margin: 0; text-align: center; min-height: 1.4em; }
 #scan .big { max-width: 420px; }
 
@@ -61,3 +57,7 @@ h1 { font-size: clamp(40px, 11vw, 58px); line-height: .98; margin: 0 0 14px; fon
   .sheet { width: 400px; border-radius: 24px; margin: 16px; align-content: start; overflow-y: auto; }
   .row { flex-wrap: wrap; }
 }
+.tabs { display: flex; gap: 6px; }
+.tab { background: transparent; border: 0; font: inherit; font-weight: 800; font-size: 13px; color: var(--mute); padding: 4px 8px; border-radius: 8px; }
+.tab.on { color: var(--ink); background: #f1ebe1; }
+.chip[hidden] { display: none; }
