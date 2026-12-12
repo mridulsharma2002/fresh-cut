@@ -1,7 +1,7 @@
 // Face tracking: MediaPipe Face Landmarker runs on-device (WASM + GPU/CPU).
 // We turn its 478 image-space points into a pose-free face in centimetres by
 // aligning them to MediaPipe's canonical face (Umeyama similarity fit).
-import { FaceLandmarker, FilesetResolver } from '@mediapipe/tasks-vision';
+import { FaceLandmarker, FilesetResolver, ImageSegmenter } from '@mediapipe/tasks-vision';
 import { CANON } from './canon.js';
 
 const BASE = import.meta.env.BASE_URL;
@@ -13,11 +13,13 @@ export const RIGID = [10, 151, 9, 8, 168, 6, 197, 195, 5, 4, 1, 33, 133, 263, 36
   143, 372, 70, 300, 63, 293, 105, 334];
 
 let landmarker = null;
+let files = null;
+let segmenter = null;
 
 export async function loadLandmarker(onStatus) {
   if (landmarker) return landmarker;
   onStatus?.('Loading face model (3.7 MB, runs on your device)...');
-  const files = await FilesetResolver.forVisionTasks(BASE + 'wasm');
+  files = files || (await FilesetResolver.forVisionTasks(BASE + 'wasm'));
   const opts = (delegate) => ({
     baseOptions: { modelAssetPath: BASE + 'models/face_landmarker.task', delegate },
     runningMode: 'VIDEO',
@@ -168,4 +170,34 @@ function jacobi(M) {
     }
   }
   return { vals: [a[0], a[4], a[8]], vecs: v };
+}
+
+// Person mask (selfie segmenter, 250 KB) for one still frame: returns a canvas the
+// same size as `img` whose alpha is 1 on you (hair, neck, shoulders) and 0 on the room.
+export async function personMask(img) {
+  try {
+    files = files || (await FilesetResolver.forVisionTasks(BASE + 'wasm'));
+    segmenter = segmenter || (await ImageSegmenter.createFromOptions(files, {
+      baseOptions: { modelAssetPath: BASE + 'models/selfie_segmenter.tflite', delegate: 'CPU' },
+      runningMode: 'IMAGE', outputConfidenceMasks: true, outputCategoryMask: false,
+    }));
+    const res = segmenter.segment(img);
+    const m = res.confidenceMasks?.[0];
+    if (!m) return null;
+    const mw = m.width, mh = m.height, data = m.getAsFloat32Array();
+    const small = document.createElement('canvas');
+    small.width = mw; small.height = mh;
+    const g = small.getContext('2d');
+    const id = g.createImageData(mw, mh);
+    for (let i = 0; i < mw * mh; i++) { id.data[i * 4 + 3] = Math.round(Math.min(1, Math.max(0, (data[i] - 0.35) / 0.3)) * 255); }
+    g.putImageData(id, 0, 0);
+    m.close?.();
+    const out = document.createElement('canvas');
+    out.width = img.width; out.height = img.height;
+    out.getContext('2d').drawImage(small, 0, 0, out.width, out.height);
+    return out;
+  } catch (e) {
+    console.warn('segmentation unavailable', e);
+    return null;
+  }
 }

@@ -1,26 +1,29 @@
-// Multi-angle face scan, Face ID style. Reusable: no DOM or app state in here.
+// Guided multi-angle face scan. Reusable: no DOM or app state in here.
 //
 //   const scanner = new FaceScanner();
-//   // every camera frame:
-//   const st = scanner.feed(landmarks, video, nowMs);   // st.ring, st.hint, st.phase, st.done
-//   // when st.done (or the user taps Done):
-//   const face = scanner.fuse();   // { atlas, uv, C, skin, views }
+//   // every camera frame (r = detect(video, now) from face.js):
+//   const st = scanner.feed(r.lm, r.blend, video, nowMs); // st.step, st.progress, st.hint, st.done
+//   // when st.done:
+//   const face = await scanner.fuse(); // { atlas, uv, C, skin, front, mask, shirt, views }
 //
-// face.C     Float32Array(468*3)  fused face shape, canonical centimetres (y up, z toward camera)
-// face.uv    Float32Array(468*2)  MediaPipe canonical UVs (v up) into face.atlas
-// face.atlas HTMLCanvasElement    1024x1024 texture blended from every angle you showed
-// face.skin  THREE.Color          sampled skin tone
-// Landmarks are MediaPipe Face Landmarker `faceLandmarks[0]` (normalized x, y, z).
+// Steps: look straight (sharpest frame with eyes open and mouth closed), then turn
+// left, right, up and down. The front photo is the texture; the turned views only
+// fill in what the front can't see well (sides of the cheeks, under the jaw), after
+// matching their exposure to the front photo. Blending every view everywhere smears
+// eyes and mouth because no two views line up perfectly.
 import * as THREE from 'three';
 import { CANON, CANON_UV, TRIS } from './canon.js';
-import { canonicalize } from './face.js';
+import { canonicalize, personMask } from './face.js';
 
-export const RING = 48; // ticks around the ring
 const DEG = 180 / Math.PI;
-// 8 directions + straight ahead. Angles are in image space (0 = image right, 90 = up).
-const BUCKETS = 8;
+export const STEPS = [
+  { id: 'front', label: 'Look straight', test: () => 1 },
+  { id: 'left', label: 'Turn your head left', test: (d) => d.yaw / 15 },
+  { id: 'right', label: 'Now turn right', test: (d) => -d.yaw / 15 },
+  { id: 'up', label: 'Look up', test: (d) => d.pitch / 12 },
+  { id: 'down', label: 'Look down', test: (d) => -d.pitch / 10 },
+];
 
-// Canonical vertex normals (used to tell which way each part of the face points).
 const NORMALS = (() => {
   const n = new Float32Array(468 * 3);
   const a = new THREE.Vector3(), b = new THREE.Vector3(), c = new THREE.Vector3(), f = new THREE.Vector3();
@@ -37,123 +40,155 @@ const NORMALS = (() => {
   return n;
 })();
 
-// Head direction from the similarity fit. R maps camera -> canonical, so the face's
-// forward axis in camera space is R's third row.
 export function headDirection(T) {
   const fx = T.R[6], fy = T.R[7], fz = T.R[8];
-  return { yaw: Math.atan2(fx, fz) * DEG, pitch: Math.atan2(fy, fz) * DEG, fx, fy, fz };
+  return { yaw: Math.atan2(fx, fz) * DEG, pitch: Math.atan2(fy, fz) * DEG };
 }
-
-// How much each vertex faces the camera in a given view (0..1).
-function facing(T, k) {
+export function facing(T, k) {
   const R = T.R;
   return R[2] * NORMALS[k * 3] + R[5] * NORMALS[k * 3 + 1] + R[8] * NORMALS[k * 3 + 2];
 }
+const smooth = (a, b, x) => { const t = Math.min(1, Math.max(0, (x - a) / (b - a))); return t * t * (3 - 2 * t); };
+const bs = (blend, name) => blend?.find((c) => c.categoryName === name)?.score ?? 0;
+
+// Sharpness of the face area: variance of a Laplacian on a 128 px grey crop.
+const _sc = typeof document !== 'undefined' ? document.createElement('canvas') : null;
+function sharpness(video, lm) {
+  let x0 = 1, y0 = 1, x1 = 0, y1 = 0;
+  for (const k of [10, 152, 234, 454]) { x0 = Math.min(x0, lm[k].x); x1 = Math.max(x1, lm[k].x); y0 = Math.min(y0, lm[k].y); y1 = Math.max(y1, lm[k].y); }
+  const w = video.videoWidth, h = video.videoHeight, S = 128;
+  _sc.width = S; _sc.height = S;
+  const g = _sc.getContext('2d', { willReadFrequently: true });
+  g.drawImage(video, x0 * w, y0 * h, (x1 - x0) * w, (y1 - y0) * h, 0, 0, S, S);
+  const d = g.getImageData(0, 0, S, S).data;
+  const L = new Float32Array(S * S);
+  for (let i = 0; i < S * S; i++) L[i] = d[i * 4] * 0.3 + d[i * 4 + 1] * 0.59 + d[i * 4 + 2] * 0.11;
+  let sum = 0, sum2 = 0, n = 0;
+  for (let y = 1; y < S - 1; y++) for (let x = 1; x < S - 1; x++) {
+    const i = y * S + x;
+    const v = 4 * L[i] - L[i - 1] - L[i + 1] - L[i - S] - L[i + S];
+    sum += v; sum2 += v * v; n++;
+  }
+  return sum2 / n - (sum / n) ** 2;
+}
 
 export class FaceScanner {
-  constructor() { this.reset(); }
+  // reach: how far you need to turn (1 = 15 deg left/right, 12 up, 10 down)
+  constructor({ reach = 1 } = {}) { this.reach = reach; this.reset(); }
 
   reset() {
-    this.ring = new Float32Array(RING);
-    this.views = new Array(BUCKETS + 1).fill(null); // [0] = straight, 1..8 = directions
+    this.step = 0;
+    this.views = {};
+    this.cands = [];
+    this.candSince = 0;
     this.prev = null;
-    this.phase = 'center';
+    this.progress = new Float32Array(STEPS.length);
   }
 
-  // Feed one tracked frame. Returns progress for the UI.
-  feed(lm, video, now) {
+  feed(lm, blend, video, now) {
     const w = video.videoWidth, h = video.videoHeight;
     const { C, T } = canonicalize(lm, w, h);
     const d = headDirection(T);
-    const mag = Math.hypot(d.yaw, d.pitch);
-    // motion between frames (blurry frames make bad textures)
     let motion = 0;
     if (this.prev) {
       for (const k of [1, 33, 263, 61, 291, 152, 10]) motion += Math.hypot(lm[k].x - this.prev[k].x, lm[k].y - this.prev[k].y);
       motion = (motion / 7) * w;
     }
     this.prev = lm.map((p) => ({ x: p.x, y: p.y }));
-    const still = motion < 2.2;
-
-    // image-space angle the nose points to (y up)
-    const ang = Math.atan2(d.fy, d.fx);
-    if (this.phase === 'center') {
-      if (mag < 7 && still) this._keep(0, 10 - mag, lm, video, T, C, now);
-      if (this.views[0]) this.phase = 'circle';
-    } else if (mag > 11) {
-      // fill the ring ticks the nose sweeps over
-      const t = ((ang / (2 * Math.PI)) * RING + RING) % RING;
-      const k0 = Math.round(t);
-      const fill = Math.min(1, (mag - 11) / 9);
-      for (let j = -1; j <= 1; j++) {
-        const k = (k0 + j + RING) % RING;
-        this.ring[k] = Math.max(this.ring[k], fill * (j === 0 ? 1 : 0.85));
+    const eyesOpen = bs(blend, 'eyeBlinkLeft') < 0.4 && bs(blend, 'eyeBlinkRight') < 0.4;
+    const mouthShut = bs(blend, 'jawOpen') < 0.12;
+    const still = motion < 2.5;
+    const s = STEPS[this.step];
+    let hint = s?.label || 'Done';
+    if (s) {
+      if (s.id === 'front') {
+        const ok = Math.abs(d.yaw) < 7 && Math.abs(d.pitch) < 8;
+        if (!ok) hint = 'Look straight at the camera';
+        else if (!eyesOpen) hint = 'Eyes open';
+        else if (!mouthShut) hint = 'Close your mouth, relax';
+        else if (!still) hint = 'Hold still';
+        else hint = 'Hold still...';
+        if (ok && eyesOpen && mouthShut && still) this._candidate(lm, video, T, C, now, 900, 4);
+        this.progress[0] = Math.min(1, this.cands.length / 4);
+      } else {
+        const p = s.test(d) / this.reach;
+        this.progress[this.step] = Math.max(this.progress[this.step], Math.min(1, Math.max(0, p)));
+        if (p >= 1 && eyesOpen && still) { hint = 'Hold it...'; this._candidate(lm, video, T, C, now, 350, 2); }
+        if (p > 1.9) hint = 'A little less';
       }
-      const b = 1 + (Math.round(((ang / (2 * Math.PI)) * BUCKETS + BUCKETS)) % BUCKETS);
-      // best keyframe for a direction: ~25 degrees out, steady
-      if (still && mag > 14 && mag < 42) this._keep(b, 20 - Math.abs(mag - 25), lm, video, T, C, now);
     }
-    const filled = this.ring.reduce((s, v) => s + (v > 0.8 ? 1 : 0), 0) / RING;
-    const views = this.views.filter(Boolean).length;
-    const done = this.phase === 'circle' && filled > 0.9 && views >= 7;
-    return { phase: this.phase, ring: this.ring, filled, views, done, yaw: d.yaw, pitch: d.pitch, angle: ang, mag, hint: this._hint(filled) };
+    const done = this.step >= STEPS.length;
+    return { step: this.step, stepId: s?.id, progress: this.progress, hint, done, yaw: d.yaw, pitch: d.pitch, views: Object.keys(this.views).length };
   }
 
-  _keep(i, score, lm, video, T, C, now) {
-    const v = this.views[i];
-    if (v && (score <= v.score + 0.5 || now - v.t < 120)) return;
-    const w = video.videoWidth, h = video.videoHeight;
-    const img = v?.img || document.createElement('canvas');
-    img.width = w; img.height = h;
-    img.getContext('2d').drawImage(video, 0, 0, w, h);
-    this.views[i] = { img, lm: lm.slice(0, 468).map((p) => ({ x: p.x, y: p.y })), T, C, score, t: now };
-  }
-
-  _hint(filled) {
-    if (this.phase === 'center') return 'Look straight at the camera';
-    if (filled > 0.9) return 'Got it';
-    // biggest gap on the ring -> which way to look (in the user's own left/right)
-    let best = -1, bestLen = 0;
-    for (let s = 0; s < RING; s++) {
-      let len = 0;
-      while (len < RING && this.ring[(s + len) % RING] < 0.8) len++;
-      if (len > bestLen) { bestLen = len; best = s; }
+  // Collect a few good frames, keep the sharpest, then move to the next step.
+  _candidate(lm, video, T, C, now, windowMs, maxN) {
+    if (!this.cands.length) this.candSince = now;
+    if (this.cands.length < maxN && (!this.cands.length || now - this.cands[this.cands.length - 1].t > 90)) {
+      const img = document.createElement('canvas');
+      img.width = video.videoWidth; img.height = video.videoHeight;
+      img.getContext('2d').drawImage(video, 0, 0);
+      this.cands.push({ img, lm: lm.slice(0, 468).map((p) => ({ x: p.x, y: p.y })), T, C, t: now, sharp: sharpness(video, lm) });
     }
-    if (bestLen === RING) return 'Slowly move your head in a circle';
-    const mid = ((best + bestLen / 2) / RING) * 2 * Math.PI;
-    const x = Math.cos(mid), y = Math.sin(mid);
-    const v = y > 0.38 ? 'up' : y < -0.38 ? 'down' : '';
-    // nose toward image right = the user's own left
-    const hz = x > 0.38 ? 'left' : x < -0.38 ? 'right' : '';
-    return `Keep circling: look ${[v, hz].filter(Boolean).join(' and ')}`;
+    if (this.cands.length >= maxN || (now - this.candSince > windowMs && this.cands.length)) {
+      const best = this.cands.reduce((a, b) => (b.sharp > a.sharp ? b : a));
+      this.views[STEPS[this.step].id] = best;
+      this.progress[this.step] = 1;
+      this.cands = [];
+      this.step++;
+    }
   }
 
-  // Blend every view into one texture (per pixel weight = how directly that view saw it)
-  // and average the face shape the same way.
-  fuse(size = 1024) {
-    const views = this.views.filter(Boolean);
-    if (!views.length) throw new Error('No views captured');
-    // shape
-    const C = new Float32Array(468 * 3);
-    for (let k = 0; k < 468; k++) {
-      let ws = 0;
-      for (const v of views) {
-        const w = Math.pow(Math.max(0.03, facing(v.T, k)), 3);
-        C[k * 3] += v.C[k * 3] * w; C[k * 3 + 1] += v.C[k * 3 + 1] * w; C[k * 3 + 2] += v.C[k * 3 + 2] * w;
-        ws += w;
+  // Skip the remaining turns (e.g. a "Done" button); needs the front photo.
+  finish() { if (this.views.front) this.step = STEPS.length; }
+
+  async fuse(size = 1024) {
+    const front = this.views.front;
+    if (!front) throw new Error('No front photo');
+    const sides = STEPS.slice(1).map((s) => this.views[s.id]).filter(Boolean);
+    // Shape: the front fit, with depth nudged by the turned views (they see depth best).
+    const C = new Float32Array(front.C);
+    if (sides.length) {
+      for (let k = 0; k < 468; k++) {
+        let z = front.C[k * 3 + 2] * 2, ws = 2;
+        for (const v of sides) { const f = Math.max(0, facing(v.T, k)); z += v.C[k * 3 + 2] * f; ws += f; }
+        C[k * 3 + 2] = z / ws;
       }
-      C[k * 3] /= ws; C[k * 3 + 1] /= ws; C[k * 3 + 2] /= ws;
     }
-    const skin = sampleSkin(views[0]);
-    const atlas = bakeAtlas(views, size, skin);
-    return { atlas, uv: CANON_UV, C, skin, views: views.length };
+    const skin = sampleSkin(front);
+    for (const v of sides) v.gain = exposureGain(front, v);
+    front.gain = new THREE.Vector3(1, 1, 1);
+    const atlas = bakeAtlas(front, sides, size, skin);
+    const mask = await personMask(front.img);
+    const shirt = sampleShirt(front, mask);
+    front.mask = mask;
+    for (const v of sides) v.mask = await personMask(v.img); // keeps background out of the head colours
+    return { atlas, uv: CANON_UV, C, skin, front, mask, shirt, all: [front, ...sides], views: 1 + sides.length };
   }
 }
 
-function bakeAtlas(views, size, skin) {
+// Per-channel gain that makes view `v` match the front photo, from points both see well.
+function exposureGain(front, v) {
+  const gf = front.img.getContext('2d', { willReadFrequently: true });
+  const gv = v.img.getContext('2d', { willReadFrequently: true });
+  const a = [0, 0, 0], b = [0, 0, 0];
+  let n = 0;
+  for (let k = 0; k < 468; k += 3) {
+    if (facing(front.T, k) < 0.5 || facing(v.T, k) < 0.5) continue;
+    const pf = gf.getImageData(front.lm[k].x * front.img.width, front.lm[k].y * front.img.height, 1, 1).data;
+    const pv = gv.getImageData(v.lm[k].x * v.img.width, v.lm[k].y * v.img.height, 1, 1).data;
+    for (let c = 0; c < 3; c++) { a[c] += pf[c]; b[c] += pv[c]; }
+    n++;
+  }
+  if (n < 10) return new THREE.Vector3(1, 1, 1);
+  return new THREE.Vector3(...a.map((x, c) => Math.min(1.6, Math.max(0.6, x / Math.max(1, b[c])))));
+}
+
+function bakeAtlas(front, sides, size, skin) {
   const canvas = document.createElement('canvas');
   const renderer = new THREE.WebGLRenderer({ canvas, antialias: false, preserveDrawingBuffer: true });
   renderer.setSize(size, size, false);
+  renderer.autoClear = false; // views accumulate into one target
   const acc = new THREE.WebGLRenderTarget(size, size, { type: THREE.HalfFloatType, depthBuffer: false });
   const cam = new THREE.OrthographicCamera(-1, 1, 1, -1, -1, 1);
   renderer.setRenderTarget(acc);
@@ -161,26 +196,27 @@ function bakeAtlas(views, size, skin) {
   renderer.clear();
   const pos = new Float32Array(468 * 3);
   for (let k = 0; k < 468; k++) { pos[k * 3] = CANON_UV[k * 2] * 2 - 1; pos[k * 3 + 1] = CANON_UV[k * 2 + 1] * 2 - 1; }
-  for (const v of views) {
+  const frontW = new Float32Array(468);
+  for (let k = 0; k < 468; k++) frontW[k] = smooth(0.18, 0.62, facing(front.T, k));
+  const draw = (v, weightOf, gain) => {
     const g = new THREE.BufferGeometry();
     g.setAttribute('position', new THREE.BufferAttribute(pos, 3));
     const src = new Float32Array(468 * 2), wt = new Float32Array(468);
     for (let k = 0; k < 468; k++) {
       src[k * 2] = v.lm[k].x; src[k * 2 + 1] = 1 - v.lm[k].y;
-      const f = facing(v.T, k);
-      // edge of the camera frame counts less
       const e = Math.min(v.lm[k].x, 1 - v.lm[k].x, v.lm[k].y, 1 - v.lm[k].y);
-      wt[k] = Math.pow(Math.max(0, (f - 0.12) / 0.88), 3) * Math.min(1, Math.max(0, e * 20)) * (v === views[0] ? 1.3 : 1);
+      wt[k] = weightOf(k) * Math.min(1, Math.max(0, e * 20));
     }
     g.setAttribute('src', new THREE.BufferAttribute(src, 2));
     g.setAttribute('wt', new THREE.BufferAttribute(wt, 1));
     g.setIndex(new THREE.BufferAttribute(TRIS, 1));
     const tex = new THREE.CanvasTexture(v.img);
     tex.colorSpace = THREE.NoColorSpace;
+    tex.minFilter = THREE.LinearFilter;
     const mat = new THREE.ShaderMaterial({
-      uniforms: { img: { value: tex } },
+      uniforms: { img: { value: tex }, gain: { value: gain } },
       vertexShader: 'attribute vec2 src; attribute float wt; varying vec2 vSrc; varying float vW; void main(){ vSrc=src; vW=wt; gl_Position=vec4(position.xy,0.,1.); }',
-      fragmentShader: 'uniform sampler2D img; varying vec2 vSrc; varying float vW; void main(){ vec3 c=texture2D(img,vSrc).rgb; gl_FragColor=vec4(c*vW, vW); }',
+      fragmentShader: 'uniform sampler2D img; uniform vec3 gain; varying vec2 vSrc; varying float vW; void main(){ vec3 c=min(texture2D(img,vSrc).rgb*gain, vec3(1.)); gl_FragColor=vec4(c*vW, vW); }',
       blending: THREE.CustomBlending, blendEquation: THREE.AddEquation, blendSrc: THREE.OneFactor, blendDst: THREE.OneFactor,
       blendSrcAlpha: THREE.OneFactor, blendDstAlpha: THREE.OneFactor,
       depthTest: false, depthWrite: false, side: THREE.DoubleSide,
@@ -189,13 +225,19 @@ function bakeAtlas(views, size, skin) {
     scene.add(new THREE.Mesh(g, mat));
     renderer.render(scene, cam);
     g.dispose(); mat.dispose(); tex.dispose();
+  };
+  // front photo: full weight wherever it sees the surface reasonably well
+  draw(front, (k) => Math.max(0.02, frontW[k]), new THREE.Vector3(1, 1, 1));
+  // turned views: only where the front is weak, and only where they see it head-on
+  for (const v of sides) {
+    const gain = v.gain || exposureGain(front, v);
+    draw(v, (k) => (1 - frontW[k]) * Math.pow(Math.max(0, (facing(v.T, k) - 0.25) / 0.75), 2) * 1.5, gain);
   }
-  // normalize: rgb / weight, skin where nothing saw it
   const sk = skin.clone().convertLinearToSRGB();
   const norm = new THREE.ShaderMaterial({
     uniforms: { acc: { value: acc.texture }, skin: { value: new THREE.Vector3(sk.r, sk.g, sk.b) } },
     vertexShader: 'varying vec2 vUv; void main(){ vUv=uv; gl_Position=vec4(position.xy,0.,1.); }',
-    fragmentShader: 'uniform sampler2D acc; uniform vec3 skin; varying vec2 vUv; void main(){ vec4 a=texture2D(acc,vUv); vec3 c = a.a > 1e-4 ? a.rgb / a.a : skin; float k = smoothstep(0.0, 0.02, a.a); gl_FragColor=vec4(mix(skin, c, k), 1.); }',
+    fragmentShader: 'uniform sampler2D acc; uniform vec3 skin; varying vec2 vUv; void main(){ vec4 a=texture2D(acc,vUv); vec3 c = a.a > 1e-4 ? a.rgb / a.a : skin; gl_FragColor=vec4(mix(skin, c, smoothstep(0.0, 0.015, a.a)), 1.); }',
     depthTest: false,
   });
   const quad = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), norm);
@@ -206,7 +248,6 @@ function bakeAtlas(views, size, skin) {
   const px = new Uint8Array(size * size * 4);
   renderer.readRenderTargetPixels(out, 0, 0, size, size, px);
   renderer.setRenderTarget(null);
-  // GL rows are bottom-up; canvas rows are top-down
   const atlas = document.createElement('canvas');
   atlas.width = size; atlas.height = size;
   const ctx = atlas.getContext('2d');
@@ -227,6 +268,25 @@ function sampleSkin(v) {
     const d = g.getImageData(Math.max(0, x - 3), Math.max(0, y - 3), 7, 7).data;
     for (let k = 0; k < d.length; k += 4) vals.push([d[k], d[k + 1], d[k + 2]]);
   }
+  return medianColor(vals);
+}
+
+// Average colour of your top: below the chin, inside the person mask.
+function sampleShirt(v, mask) {
+  const w = v.img.width, h = v.img.height;
+  const g = v.img.getContext('2d', { willReadFrequently: true });
+  const chinY = v.lm[152].y * h, faceH = (v.lm[152].y - v.lm[10].y) * h;
+  const y0 = Math.min(h - 2, chinY + faceH * 0.9), y1 = Math.min(h - 1, chinY + faceH * 1.4);
+  if (y1 - y0 < 4) return null;
+  const x0 = v.lm[234].x * w, x1 = v.lm[454].x * w;
+  const d = g.getImageData(x0, y0, Math.max(1, x1 - x0), y1 - y0).data;
+  const m = mask ? mask.getContext('2d', { willReadFrequently: true }).getImageData(x0, y0, Math.max(1, x1 - x0), y1 - y0).data : null;
+  const vals = [];
+  for (let k = 0; k < d.length; k += 16) if (!m || m[k + 3] > 128) vals.push([d[k], d[k + 1], d[k + 2]]);
+  return vals.length > 20 ? medianColor(vals) : null;
+}
+
+function medianColor(vals) {
   vals.sort((a, b) => a[0] + a[1] + a[2] - (b[0] + b[1] + b[2]));
   const mid = vals.slice(Math.floor(vals.length * 0.3), Math.floor(vals.length * 0.7));
   const avg = [0, 1, 2].map((c) => mid.reduce((s, x) => s + x[c], 0) / mid.length / 255);

@@ -30,7 +30,7 @@ export const STYLES = {
   quiff: { name: 'Quiff', top: 7.5, side: 1.4, back: 1.4, fade: 0.6, comb: 'back', lift: 0.3, front: 0.75, curl: 0, stiff: 0.95, messy: 0.2 },
   slick: { name: 'Slick back', top: 9, side: 2.2, back: 2.5, fade: 0.2, comb: 'back', lift: 0.1, front: 0.15, curl: 0, stiff: 0.75, messy: 0.08 },
   sidepart: { name: 'Side part', top: 6, side: 1.8, back: 1.8, fade: 0.2, comb: 'side', lift: 0.12, front: 0.3, curl: 0, stiff: 0.85, messy: 0.12 },
-  curly: { name: 'Curly top', top: 6.5, side: 1.2, back: 1.2, fade: 0.8, comb: 'up', lift: 0.55, front: 0.2, curl: 0.6, stiff: 0.6, messy: 0.5 },
+  curly: { name: 'Curly top', top: 6.5, side: 1.2, back: 1.2, fade: 0.8, comb: 'up', lift: 0.55, front: 0.2, curl: 0.7, coil: 1.6, stiff: 0.6, messy: 0.3 },
   long: { name: 'Shoulder length', top: 28, side: 26, back: 30, fade: 0, comb: 'part', lift: 0.05, front: 0, curl: 0, stiff: 0.2, messy: 0.12 },
   mullet: { name: 'Mullet', top: 4, side: 1.3, back: 20, fade: 0.4, comb: 'forward', lift: 0.25, front: 0.1, curl: 0.15, stiff: 0.35, messy: 0.4 },
   pixie: { name: 'Pixie', group: 'long', top: 5.5, side: 2.2, back: 2, fade: 0.25, comb: 'side', lift: 0.18, front: 0.15, curl: 0.05, stiff: 0.8, messy: 0.4, bang: 6, bangComb: 'side' },
@@ -38,7 +38,7 @@ export const STYLES = {
   bobbangs: { name: 'Bob + bangs', group: 'long', top: 17, side: 15, back: 13, fade: 0, comb: 'part', lift: 0.05, front: 0, curl: 0, stiff: 0.35, messy: 0.06, bang: 7.5, bangComb: 'blunt' },
   layers: { name: 'Long layers', group: 'long', top: 34, side: 30, back: 40, fade: 0, comb: 'part', lift: 0.06, front: 0, curl: 0.06, stiff: 0.2, messy: 0.22 },
   curtain: { name: 'Curtain bangs', group: 'long', top: 34, side: 30, back: 40, fade: 0, comb: 'part', lift: 0.06, front: 0, curl: 0.06, stiff: 0.2, messy: 0.18, bang: 10, bangComb: 'curtain' },
-  waves: { name: 'Long waves', group: 'long', top: 36, side: 32, back: 42, fade: 0, comb: 'part', lift: 0.08, front: 0, curl: 0.75, stiff: 0.2, messy: 0.25 },
+  waves: { name: 'Long waves', group: 'long', top: 36, side: 32, back: 42, fade: 0, comb: 'part', lift: 0.08, front: 0, curl: 0.75, wave: 5, stiff: 0.2, messy: 0.25 },
   ponytail: { name: 'Ponytail', group: 'long', top: 10, side: 10, back: 10, fade: 0, comb: 'tie', lift: 0, front: 0, curl: 0.04, stiff: 0.3, messy: 0.12, tie: 'pony', tieY: 4.5, tail: 28 },
   bun: { name: 'Top bun', group: 'long', top: 10, side: 10, back: 10, fade: 0, comb: 'tie', lift: 0, front: 0, curl: 0, stiff: 0.8, messy: 0.15, tie: 'bun', tieY: 11.5, tail: 16 },
 };
@@ -198,7 +198,7 @@ export class Hair {
     this.style = style;
     const rand = rng(1234);
     const isLong = style.top > 12 || style.back > 12 || !!style.tie;
-    const N = Math.round((isLong ? 8000 : 15000) * density);
+    const N = Math.round((isLong ? (style.wave ? 6000 : 8000) : style.coil ? 9000 : 15000) * density);
     const col = new THREE.Color(colorHex);
     const roots = [], counts = [];
     const pts = [];
@@ -230,7 +230,8 @@ export class Hair {
       const lift = clamp(style.lift + style.front * wFront + (rand() - 0.5) * 0.3 * style.messy, 0, 1);
       dir.copy(t).multiplyScalar(1 - lift).addScaledVector(n, lift).normalize();
       dir.x += (rand() - 0.5) * style.messy * 0.5; dir.z += (rand() - 0.5) * style.messy * 0.5; dir.normalize();
-      const segs = clamp(Math.ceil(len / 0.8), 2, 16);
+      const coiled = style.coil > 0;
+      const segs = coiled ? clamp(Math.ceil(len / (style.coil > 3 ? 0.6 : 0.3)), 4, 60) : clamp(Math.ceil(len / 0.8), 2, 16);
       const bend = 0.45 * (1 - lift);
       const seg = len / segs;
       const layer = 0.01 + rand() * 0.035;
@@ -238,18 +239,31 @@ export class Hair {
       pts.push(p.x, p.y, p.z);
       const q = p.clone();
       b1.crossVectors(dir, n).normalize(); b2.crossVectors(dir, b1).normalize();
-      const phase = rand() * 6.28;
-      const curlR = style.curl * (0.35 + rand() * 0.3);
+      // coils clump: neighbouring roots share a phase so curls read as ringlets
+      const phase = coiled ? (Math.floor(p.x * 1.2) * 1.7 + Math.floor(p.y * 1.2) * 2.3 + Math.floor(p.z * 1.2) * 3.1) % 6.283 + rand() * 0.5 : rand() * 6.28;
+      const curlR = coiled ? style.curl * (0.55 + rand() * 0.35) * (style.coil > 3 ? 0.9 : 0.95) : style.curl * (0.35 + rand() * 0.3);
+      const pitch = (style.coil || 3) * (0.8 + rand() * 0.4);
+      const axis = p.clone();
+      const wPhase = Math.atan2(p.x, p.z) * 1.5 + rand() * 0.6; // neighbours wave together
       for (let i = 1; i <= segs; i++) {
         const f = i / segs;
         // gravity bends the strand more the longer it is and the further from the root
         const g = isLong ? 0.55 : 0.12 * (1 - style.stiff * 0.7);
         dir.y -= g * seg * 0.35 * (0.3 + f);
         // strands lie down along the comb direction as they grow
-        nAt(q, n); combAt(style, q, n, t, comb, mode);
+        const cq = coiled ? axis : q;
+        nAt(cq, n); combAt(style, cq, n, t, comb, mode);
         dir.lerp(t, bangRoot ? 0.6 : bend).normalize();
-        q.addScaledVector(dir, seg);
-        if (curlR > 0) {
+        if (coiled) {
+          // a real coil: walk a centre line, sit the strand on a helix round it
+          axis.addScaledVector(dir, seg);
+          b1.crossVectors(dir, n); if (b1.lengthSq() < 1e-6) b1.set(1, 0, 0); b1.normalize(); b2.crossVectors(dir, b1).normalize();
+          const ang = phase + (i * seg / pitch) * 6.283;
+          const r = curlR * Math.min(1, i / 3);
+          q.copy(axis).addScaledVector(b1, Math.cos(ang) * r).addScaledVector(b2, Math.sin(ang) * r);
+          collide(axis, layer + f * 0.02 * (isLong ? 1 : 0.4) + curlR / 9); // margin is in skull radii, not cm
+        } else q.addScaledVector(dir, seg);
+        if (style.wave) { /* added after growth */ } else if (!coiled && curlR > 0) {
           const ang = phase + i * 1.9;
           q.addScaledVector(b1, Math.cos(ang) * curlR).addScaledVector(b2, Math.sin(ang) * curlR);
         }
@@ -259,8 +273,10 @@ export class Hair {
         if (q.z > 1.5 && q.y < minY && Math.abs(q.x) < 7.2) q.y = minY;
         pts.push(q.x, q.y, q.z);
       }
+      let cnt = segs + 1;
+      if (style.wave) cnt = waveStrand(pts, start, cnt, style.wave, wPhase, b1);
       roots.push(start);
-      counts.push(segs + 1);
+      counts.push(cnt);
     }
     const P = new Float32Array(pts);
     const C = new Float32Array(P.length);
@@ -277,6 +293,7 @@ export class Hair {
         c.setHSL(hsl.h, clamp(hsl.s + tint * 0.5, 0, 1), clamp(hsl.l * (0.55 + 0.75 * f) + tint * 0.25 + 0.02, 0, 0.95));
         C[k * 3] = c.r; C[k * 3 + 1] = c.g; C[k * 3 + 2] = c.b;
         stiffK[k] = i === 0 ? 1 : mix(0.5, 0.012, Math.pow(f, 0.6)) * (0.25 + 0.75 * style.stiff) + (isLong ? 0 : 0.25);
+        if (style.coil && !style.wave) stiffK[k] = Math.max(stiffK[k], 0.7); // springy coils keep their shape
         if (i > 0) {
           idx.push(k - 1, k);
           restLen[k] = Math.hypot(P[k * 3] - P[k * 3 - 3], P[k * 3 + 1] - P[k * 3 - 2], P[k * 3 + 2] - P[k * 3 - 1]);
@@ -355,3 +372,25 @@ export class Hair {
   }
 }
 const _q = new THREE.Quaternion();
+
+// Resample a grown strand finely, then lay soft S-waves along it (offsets that
+// rise and fall with distance, so they never pile up). Returns the new count.
+function waveStrand(pts, start, cnt, lambda, phase, side) {
+  const src = pts.splice(start * 3, cnt * 3);
+  const cum = [0];
+  for (let i = 1; i < cnt; i++) cum.push(cum[i - 1] + Math.hypot(src[i * 3] - src[i * 3 - 3], src[i * 3 + 1] - src[i * 3 - 2], src[i * 3 + 2] - src[i * 3 - 1]));
+  const L = cum[cnt - 1];
+  const n = Math.max(2, Math.min(36, Math.ceil(L / 0.9)));
+  let j = 0;
+  for (let k = 0; k < n; k++) {
+    const d = (k / (n - 1)) * L;
+    while (j < cnt - 2 && cum[j + 1] < d) j++;
+    const t = (d - cum[j]) / Math.max(1e-6, cum[j + 1] - cum[j]);
+    const amp = Math.sin((d / lambda) * 6.283 + phase) * 1.0 * Math.min(1, d / 7);
+    for (let c = 0; c < 3; c++) {
+      const sc = c === 0 ? side.x : c === 1 ? side.y : side.z;
+      pts.push(src[j * 3 + c] + (src[j * 3 + 3 + c] - src[j * 3 + c]) * t + sc * amp);
+    }
+  }
+  return n;
+}
