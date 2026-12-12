@@ -14,9 +14,9 @@
       <div class="intro-card">
         <p class="kicker">mridulmerges · mini project</p>
         <h1>Try the cut<br />before the chair.</h1>
-        <p class="lede">Scan your face, become a 3D model, and try haircuts on yourself. Describe a cut like you would to your barber.</p>
+        <p class="lede">Scan your face like Face ID, become a 3D model, and try haircuts on yourself: short, long, bangs, ponytails. Describe a cut like you would to your stylist.</p>
         <ul class="facts">
-          <li><b>478</b> face points tracked live</li>
+          <li><b>478</b> face points, fused from up to <b>9</b> angles</li>
           <li><b>~10k</b> simulated hair strands</li>
           <li><b>0 bytes</b> of your face uploaded</li>
         </ul>
@@ -30,10 +30,9 @@
       <div class="cam">
         <video id="video" playsinline muted></video>
         <canvas id="overlay"></canvas>
-        <div class="ring"><svg viewBox="0 0 100 100"><circle cx="50" cy="50" r="46" /><circle id="ringFill" cx="50" cy="50" r="46" /></svg></div>
       </div>
       <p id="scanHint" class="hint">Starting camera...</p>
-      <button id="btnCapture" class="big" disabled>Capture</button>
+      <button id="btnCapture" class="big" disabled>Look straight to start</button>
     </section>
 
     <section id="studio" class="screen">
@@ -48,10 +47,11 @@
       </div>
       <div class="sheet">
         <form id="describe">
-          <input id="cutText" autocomplete="off" placeholder="Describe it: skin fade, #2 on the sides, 3 inches on top" />
+          <input id="cutText" autocomplete="off" placeholder="Describe it: skin fade, #2 on the sides / long layers, curtain bangs" />
           <button class="go">Cut</button>
         </form>
         <div id="ticket" class="ticket"></div>
+        <div class="tabs"><button class="tab on" data-group="short">Short</button><button class="tab" data-group="long">Long &amp; styled</button></div>
         <div id="styles" class="row"></div>
         <div id="colors" class="row dots"></div>
       </div>

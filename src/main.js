@@ -3,6 +3,7 @@ import { loadLandmarker, detect, canonicalize } from './face.js';
 import { HeadScene } from './head.js';
 import { STYLES, COLORS } from './hair.js';
 import { parseCut } from './parse.js';
+import { FaceScanner } from './scan.js';
 
 const $ = (id) => document.getElementById(id);
 const screens = ['intro', 'scan', 'studio'];
@@ -48,66 +49,75 @@ async function startScan() {
     $('scanHint').textContent = 'Camera or model unavailable: ' + (e.message || e) + '. Try the mannequin instead.';
     return;
   }
-  $('btnCapture').disabled = false;
+  scanner = new FaceScanner();
+  $('btnCapture').disabled = true;
   const ov = $('overlay'), ctx = ov.getContext('2d');
-  let steady = 0, last = performance.now();
-  const ring = $('ringFill');
   const loop = (now) => {
     scanLoop = requestAnimationFrame(loop);
     if (!window.__freshcut.manual) scanTick(now);
   };
   scanTick = (now) => {
-    const dt = Math.min(0.1, (now - last) / 1000); last = now;
     const w = video.videoWidth, h = video.videoHeight;
     if (!w) return;
     if (ov.width !== w) { ov.width = w; ov.height = h; }
-    ctx.clearRect(0, 0, w, h);
     const r = detect(video, now);
-    if (!r) { $('scanHint').textContent = 'Find your face in the frame'; steady = 0; ring.style.strokeDashoffset = 289; return; }
-    ctx.fillStyle = 'rgba(255,255,255,0.85)';
-    for (let i = 0; i < 468; i++) ctx.fillRect(r.lm[i].x * w - 1.5, r.lm[i].y * h - 1.5, 3, 3);
-    const { T } = canonicalize(r.lm, w, h);
-    // how frontal: angle between camera forward and face forward
-    const fz = T.R[8];
-    const yaw = Math.atan2(T.R[6], T.R[8]) * 57.3, pitch = Math.atan2(T.R[7], T.R[8]) * 57.3;
-    const frontal = fz > 0.96;
-    $('scanHint').textContent = frontal ? 'Hold still...' : `Look straight at the camera (${Math.abs(yaw).toFixed(0)}° / ${Math.abs(pitch).toFixed(0)}°)`;
-    steady = frontal ? steady + dt : Math.max(0, steady - dt * 2);
-    ring.style.strokeDashoffset = 289 * (1 - Math.min(1, steady / 1.2));
-    if (steady > 1.2) capture(r.lm);
+    if (!r) { drawRing(ctx, w, h, scanner.ring, null); $('scanHint').textContent = 'Put your face in the circle'; return; }
+    const st = scanner.feed(r.lm, video, now);
+    drawRing(ctx, w, h, st.ring, r.lm, st);
+    $('scanHint').textContent = st.hint;
+    $('btnCapture').disabled = st.phase === 'center';
+    $('btnCapture').textContent = st.phase === 'center' ? 'Look straight to start' : `Done (${Math.round(st.filled * 100)}%)`;
+    if (st.done) finishScan();
   };
   scanLoop = requestAnimationFrame(loop);
 }
 let scanTick = () => {};
+let scanner = null;
 
-function capture(lmGiven) {
-  cancelAnimationFrame(scanLoop);
-  const w = video.videoWidth, h = video.videoHeight;
-  const lm = lmGiven || detect(video, performance.now())?.lm;
-  if (!lm) { startScan(); return; }
-  const img = document.createElement('canvas');
-  img.width = w; img.height = h;
-  const g = img.getContext('2d', { willReadFrequently: true });
-  g.drawImage(video, 0, 0, w, h);
-  const uv = new Float32Array(468 * 2);
-  for (let i = 0; i < 468; i++) { uv[i * 2] = lm[i].x; uv[i * 2 + 1] = 1 - lm[i].y; }
-  const { C } = canonicalize(lm, w, h);
-  const skin = sampleSkin(g, lm, w, h);
-  enterStudio({ image: img, uv, C, skin });
+// Face ID style ring: ticks around a circle fill in as your nose sweeps past them.
+function drawRing(ctx, w, h, ring, lm, st) {
+  ctx.clearRect(0, 0, w, h);
+  // the video is shown with object-fit: cover in a 3:4 box; work in that visible box
+  const vis = Math.min(w, (h * 3) / 4);
+  const cx = w / 2, cy = h / 2, R = vis * 0.4;
+  ctx.fillStyle = 'rgba(243,239,232,0.78)';
+  ctx.beginPath(); ctx.rect(0, 0, w, h); ctx.arc(cx, cy, R * 0.9, 0, Math.PI * 2, true); ctx.fill();
+  if (lm) {
+    ctx.fillStyle = 'rgba(255,255,255,0.55)';
+    for (let i = 0; i < 468; i += 2) ctx.fillRect(lm[i].x * w - 1, lm[i].y * h - 1, 2, 2);
+  }
+  const n = ring.length;
+  for (let k = 0; k < n; k++) {
+    const a = (k / n) * Math.PI * 2;
+    const v = ring[k];
+    const len = R * (0.07 + 0.09 * v);
+    // ring angle is in image space with y up; canvas y is down
+    const x = Math.cos(a), y = -Math.sin(a);
+    ctx.strokeStyle = v > 0.8 ? '#1fbf5b' : `rgba(20,20,20,${0.18 + 0.4 * v})`;
+    ctx.lineWidth = R * 0.028;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.moveTo(cx + x * R, cy + y * R);
+    ctx.lineTo(cx + x * (R + len), cy + y * (R + len));
+    ctx.stroke();
+  }
+  if (st && st.phase === 'circle' && st.mag > 6) {
+    // a dot showing where you're pointing right now
+    const x = Math.cos(st.angle), y = -Math.sin(st.angle);
+    const m = Math.min(1, st.mag / 30);
+    ctx.fillStyle = '#ff5a36';
+    ctx.beginPath(); ctx.arc(cx + x * R * 0.82 * m, cy + y * R * 0.82 * m, R * 0.035, 0, Math.PI * 2); ctx.fill();
+  }
 }
 
-function sampleSkin(g, lm, w, h) {
-  const ids = [151, 9, 108, 337, 50, 280, 205, 425];
-  const vals = [];
-  for (const i of ids) {
-    const x = Math.round(lm[i].x * w), y = Math.round(lm[i].y * h);
-    const d = g.getImageData(Math.max(0, x - 3), Math.max(0, y - 3), 7, 7).data;
-    for (let k = 0; k < d.length; k += 4) vals.push([d[k], d[k + 1], d[k + 2]]);
-  }
-  vals.sort((a, b) => a[0] + a[1] + a[2] - (b[0] + b[1] + b[2]));
-  const mid = vals.slice(Math.floor(vals.length * 0.3), Math.floor(vals.length * 0.7));
-  const avg = [0, 1, 2].map((c) => mid.reduce((s, v) => s + v[c], 0) / mid.length / 255);
-  return new THREE.Color().setRGB(avg[0], avg[1], avg[2], THREE.SRGBColorSpace);
+function finishScan() {
+  cancelAnimationFrame(scanLoop);
+  if (!scanner || !scanner.views[0]) { startScan(); return; }
+  $('scanHint').textContent = 'Building your 3D face...';
+  setTimeout(() => {
+    const f = scanner.fuse();
+    enterStudio({ image: f.atlas, uv: f.uv, C: f.C, skin: f.skin, views: f.views });
+  }, 30);
 }
 
 // ---------- studio ----------
@@ -158,6 +168,7 @@ function enterStudio(scan) {
 
 function applyStyle(key, style, color) {
   current = { key, style, color: color || current.color };
+  if (style.group) showGroup(style.group); else if (key !== 'custom') showGroup('short');
   head.setStyle(style, current.color);
   for (const b of $('styles').children) b.classList.toggle('on', b.dataset.key === key);
   for (const b of $('colors').children) b.classList.toggle('on', b.dataset.hex === current.color);
@@ -173,7 +184,8 @@ function setMirror(on) {
 function buildPickers() {
   for (const [key, st] of Object.entries(STYLES)) {
     const b = document.createElement('button');
-    b.className = 'chip'; b.textContent = st.name; b.dataset.key = key;
+    b.className = 'chip'; b.textContent = st.name; b.dataset.key = key; b.dataset.group = st.group || 'short';
+    b.hidden = b.dataset.group !== 'short';
     b.onclick = () => { $('ticket').textContent = ''; applyStyle(key, STYLES[key]); };
     $('styles').appendChild(b);
   }
@@ -184,6 +196,12 @@ function buildPickers() {
     $('colors').appendChild(b);
   }
 }
+
+function showGroup(g) {
+  for (const t of document.querySelectorAll('.tab')) t.classList.toggle('on', t.dataset.group === g);
+  for (const b of $('styles').children) b.hidden = b.dataset.group !== g;
+}
+for (const t of document.querySelectorAll('.tab')) t.onclick = () => showGroup(t.dataset.group);
 
 // Barber card: front, side and back on one image to show your barber.
 function barberCard() {
@@ -231,7 +249,7 @@ function barberCard() {
 buildPickers();
 $('btnScan').onclick = () => startScan();
 $('btnMannequin').onclick = () => enterStudio(null);
-$('btnCapture').onclick = () => capture();
+$('btnCapture').onclick = () => finishScan();
 $('btnRescan').onclick = () => { setMirror(false); startScan(); };
 $('btnMirror').onclick = async () => {
   if (!stream) { try { await startCamera(); await loadLandmarker(status); status(''); } catch { status('Camera unavailable'); return; } }

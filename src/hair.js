@@ -33,7 +33,17 @@ export const STYLES = {
   curly: { name: 'Curly top', top: 6.5, side: 1.2, back: 1.2, fade: 0.8, comb: 'up', lift: 0.55, front: 0.2, curl: 0.6, stiff: 0.6, messy: 0.5 },
   long: { name: 'Shoulder length', top: 28, side: 26, back: 30, fade: 0, comb: 'part', lift: 0.05, front: 0, curl: 0, stiff: 0.2, messy: 0.12 },
   mullet: { name: 'Mullet', top: 4, side: 1.3, back: 20, fade: 0.4, comb: 'forward', lift: 0.25, front: 0.1, curl: 0.15, stiff: 0.35, messy: 0.4 },
+  pixie: { name: 'Pixie', group: 'long', top: 5.5, side: 2.2, back: 2, fade: 0.25, comb: 'side', lift: 0.18, front: 0.15, curl: 0.05, stiff: 0.8, messy: 0.4, bang: 6, bangComb: 'side' },
+  bob: { name: 'Bob', group: 'long', top: 17, side: 15, back: 13, fade: 0, comb: 'part', lift: 0.05, front: 0, curl: 0, stiff: 0.35, messy: 0.06 },
+  bobbangs: { name: 'Bob + bangs', group: 'long', top: 17, side: 15, back: 13, fade: 0, comb: 'part', lift: 0.05, front: 0, curl: 0, stiff: 0.35, messy: 0.06, bang: 7.5, bangComb: 'blunt' },
+  layers: { name: 'Long layers', group: 'long', top: 34, side: 30, back: 40, fade: 0, comb: 'part', lift: 0.06, front: 0, curl: 0.06, stiff: 0.2, messy: 0.22 },
+  curtain: { name: 'Curtain bangs', group: 'long', top: 34, side: 30, back: 40, fade: 0, comb: 'part', lift: 0.06, front: 0, curl: 0.06, stiff: 0.2, messy: 0.18, bang: 10, bangComb: 'curtain' },
+  waves: { name: 'Long waves', group: 'long', top: 36, side: 32, back: 42, fade: 0, comb: 'part', lift: 0.08, front: 0, curl: 0.75, stiff: 0.2, messy: 0.25 },
+  ponytail: { name: 'Ponytail', group: 'long', top: 10, side: 10, back: 10, fade: 0, comb: 'tie', lift: 0, front: 0, curl: 0.04, stiff: 0.3, messy: 0.12, tie: 'pony', tieY: 4.5, tail: 28 },
+  bun: { name: 'Top bun', group: 'long', top: 10, side: 10, back: 10, fade: 0, comb: 'tie', lift: 0, front: 0, curl: 0, stiff: 0.8, messy: 0.15, tie: 'bun', tieY: 11.5, tail: 16 },
 };
+STYLES.long.group = 'long';
+STYLES.long.name = 'Shoulder length';
 
 export const COLORS = {
   black: '#16110e', 'dark brown': '#3b2417', brown: '#6a4329', auburn: '#7c3218', blonde: '#c9a061',
@@ -54,13 +64,20 @@ function nAt(p, out) {
 }
 
 // Direction the barber combs the hair at point p (tangent to the head).
-function combAt(style, p, n, out, comb = _c) {
-  switch (style.comb) {
+function combAt(style, p, n, out, comb = _c, mode = style.comb) {
+  switch (mode) {
     case 'back': comb.set(0, 0.1, -1); break;
     case 'forward': comb.set(0, -0.15, 1); break;
     case 'side': comb.set(p.x < -2.6 ? -1 : 1, -0.1, 0.2); break;
     case 'part': comb.set(Math.sign(p.x || 1) * 0.9 * smooth(-9, -3, p.z), -0.5, p.z > 0 ? -0.15 : -0.35); break;
+    case 'curtain': comb.set(Math.sign(p.x || 1) * 0.8, -0.55, 0.75); break;
+    case 'blunt': comb.set(0, -0.6, 1); break;
+    case 'tie': comb.copy(tiePoint(style)).sub(p); break;
     default: comb.copy(n);
+  }
+  if (mode === 'tie' || mode === 'curtain' || mode === 'blunt') {
+    out.copy(comb).addScaledVector(n, -comb.dot(n));
+    return out.lengthSq() < 1e-6 ? out.set(0, -1, 0) : out.normalize();
   }
   // the sides and back are always combed down a bit
   const wSide = 1 - smooth(3.5, 8.5, p.y);
@@ -69,6 +86,16 @@ function combAt(style, p, n, out, comb = _c) {
   if (out.lengthSq() < 1e-4) out.set(0, -1, 0).addScaledVector(n, -n.y);
   return out.normalize();
 }
+export function tiePoint(st) {
+  // on the back of the head (ponytail) or the crown (bun), just outside the skull
+  const y = st.tieY ?? 4.5;
+  const uy = (y - SKULL.c.y) / SKULL.r.y;
+  const uz = -Math.sqrt(Math.max(0, 1 - uy * uy));
+  return _t.set(0, y, SKULL.c.z + uz * SKULL.r.z * 1.04);
+}
+const _t = new THREE.Vector3();
+const isBangRoot = (st, y, phi) => st.bang > 0 && Math.abs(phi) < 0.95 && y > 6.2;
+
 // Push p out of the skull ellipsoid inflated by `off` (fraction of radius).
 function collide(p, off) {
   _u.set((p.x - SKULL.c.x) / SKULL.r.x, (p.y - SKULL.c.y) / SKULL.r.y, (p.z - SKULL.c.z) / SKULL.r.z);
@@ -80,6 +107,7 @@ function collide(p, off) {
 }
 
 function lengthAt(st, y, phi) {
+  if (isBangRoot(st, y, phi)) return st.bang;
   const hl = hairline(phi);
   const wTop = smooth(5.2, 10, y);
   const wBack = smooth(0.2, 0.85, -Math.cos(phi));
@@ -103,6 +131,58 @@ export function coverage(st, p) {
   return edge * smooth(0.0, 0.5, len) * 0.92;
 }
 
+// Ponytail / bun: comb every strand along the scalp to the tie point, then let it
+// hang (ponytail) or wind around the tie (bun).
+function growTied(st, root, rand, pts) {
+  const T = tiePoint(st).clone();
+  const q = root.clone(), n = new THREE.Vector3(), t = new THREE.Vector3(), dir = new THREE.Vector3();
+  pts.push(q.x, q.y, q.z);
+  let cnt = 1;
+  for (let i = 0; i < 24 && q.distanceTo(T) > 1.2; i++) {
+    nAt(q, n); combAt(st, q, n, t, _c, 'tie');
+    const step = Math.min(1.2, q.distanceTo(T));
+    q.addScaledVector(t, step);
+    collide(q, 0.012);
+    pts.push(q.x, q.y, q.z); cnt++;
+  }
+  // gather tightly at the tie
+  const j = new THREE.Vector3((rand() - 0.5) * 1.2, (rand() - 0.5) * 1.2, (rand() - 0.5) * 0.6);
+  q.copy(T).add(j);
+  pts.push(q.x, q.y, q.z); cnt++;
+  const tail = st.tail * (0.75 + rand() * 0.35);
+  if (st.tie === 'pony') {
+    dir.set(0, -0.35, -1).normalize();
+    const segs = Math.ceil(tail / 1.6);
+    // each strand keeps its own offset from the centre line, so the tail has volume
+    const sa = rand() * Math.PI * 2, sr = Math.sqrt(rand());
+    const c = T.clone();
+    for (let i = 1; i <= segs; i++) {
+      const f = i / segs;
+      dir.y -= 0.22; dir.normalize();
+      c.addScaledVector(dir, tail / segs);
+      const r = sr * (0.7 + 2.0 * Math.sin(Math.min(1, f * 1.6) * Math.PI * 0.5)) * (1 - 0.35 * f * f);
+      q.set(c.x + Math.cos(sa) * r, c.y + Math.sin(sa) * r * 0.5, c.z + Math.sin(sa) * r * 0.6);
+      if (st.curl > 0) q.x += Math.sin(i * 1.7 + sa) * st.curl * 0.8;
+      collide(q, 0.03);
+      pts.push(q.x, q.y, q.z); cnt++;
+    }
+  } else {
+    // bun: spiral around an axis pointing out of the head at the tie
+    const axis = T.clone().sub(SKULL.c).normalize();
+    const b1 = new THREE.Vector3().crossVectors(axis, new THREE.Vector3(1, 0, 0)).normalize();
+    const b2 = new THREE.Vector3().crossVectors(axis, b1).normalize();
+    const a0 = rand() * Math.PI * 2, R0 = 2.2 + rand() * 2.0, h0 = 1 + rand() * 3.2;
+    const segs = 14;
+    for (let i = 1; i <= segs; i++) {
+      const a = a0 + i * 0.75;
+      const r = R0 * Math.sin((i / segs) * Math.PI * 0.9 + 0.3);
+      q.copy(T).addScaledVector(axis, 1.2 + h0 * (i / segs)).addScaledVector(b1, Math.cos(a) * r).addScaledVector(b2, Math.sin(a) * r);
+      pts.push(q.x, q.y, q.z); cnt++;
+    }
+  }
+  return cnt;
+}
+
 export class Hair {
   constructor() {
     this.geom = new THREE.BufferGeometry();
@@ -117,7 +197,7 @@ export class Hair {
   build(style, colorHex, density = 1) {
     this.style = style;
     const rand = rng(1234);
-    const isLong = style.top > 12 || style.back > 12;
+    const isLong = style.top > 12 || style.back > 12 || !!style.tie;
     const N = Math.round((isLong ? 8000 : 15000) * density);
     const col = new THREE.Color(colorHex);
     const roots = [], counts = [];
@@ -134,10 +214,18 @@ export class Hair {
       const phi = Math.atan2(p.x - SKULL.c.x, p.z - SKULL.c.z);
       const hl = hairline(phi);
       if (p.y < hl + (rand() - 0.5) * 0.5) continue;
-      const len = lengthAt(style, p.y, phi) * (1 + (rand() - 0.5) * 0.25 * (1 + style.messy));
+      const bangRoot = isBangRoot(style, p.y, phi);
+      const mode = bangRoot ? style.bangComb : style.comb;
+      let len = lengthAt(style, p.y, phi) * (1 + (rand() - 0.5) * 0.25 * (1 + style.messy));
       // ellipsoid normal
       n.set(_u.x / SKULL.r.x, _u.y / SKULL.r.y, _u.z / SKULL.r.z).normalize();
-      combAt(style, p, n, t, comb);
+      if (style.tie && !bangRoot) {
+        const start = pts.length / 3;
+        const cnt = growTied(style, p, rand, pts);
+        roots.push(start); counts.push(cnt);
+        continue;
+      }
+      combAt(style, p, n, t, comb, mode);
       const wFront = smooth(-3, 3, p.z) * smooth(5, 9, p.y);
       const lift = clamp(style.lift + style.front * wFront + (rand() - 0.5) * 0.3 * style.messy, 0, 1);
       dir.copy(t).multiplyScalar(1 - lift).addScaledVector(n, lift).normalize();
@@ -158,8 +246,8 @@ export class Hair {
         const g = isLong ? 0.55 : 0.12 * (1 - style.stiff * 0.7);
         dir.y -= g * seg * 0.35 * (0.3 + f);
         // strands lie down along the comb direction as they grow
-        nAt(q, n); combAt(style, q, n, t, comb);
-        dir.lerp(t, bend).normalize();
+        nAt(q, n); combAt(style, q, n, t, comb, mode);
+        dir.lerp(t, bangRoot ? 0.6 : bend).normalize();
         q.addScaledVector(dir, seg);
         if (curlR > 0) {
           const ang = phase + i * 1.9;
@@ -167,7 +255,8 @@ export class Hair {
         }
         collide(q, layer + f * 0.02 * (isLong ? 1 : 0.4));
         // keep fringes off the eyes
-        if (q.z > 1.5 && q.y < 5.2 && Math.abs(q.x) < 7.2) q.y = 5.2;
+        const minY = bangRoot ? 4.9 : 5.2;
+        if (q.z > 1.5 && q.y < minY && Math.abs(q.x) < 7.2) q.y = minY;
         pts.push(q.x, q.y, q.z);
       }
       roots.push(start);
