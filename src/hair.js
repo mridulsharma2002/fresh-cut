@@ -212,7 +212,7 @@ export class Hair {
     this.isLong = isLong;
     const N = Math.round((isLong ? (style.wave ? 4800 : 8000) : style.coil ? 9000 : 15000) * density);
     const col = new THREE.Color(colorHex);
-    const roots = [], counts = [];
+    const roots = [], counts = [], bangOf = [];
     const pts = [];
     const n = new THREE.Vector3(), t = new THREE.Vector3(), comb = new THREE.Vector3();
     const p = new THREE.Vector3(), dir = new THREE.Vector3(), b1 = new THREE.Vector3(), b2 = new THREE.Vector3();
@@ -225,7 +225,9 @@ export class Hair {
       p.set(SKULL.c.x + _u.x * SKULL.r.x, SKULL.c.y + _u.y * SKULL.r.y, SKULL.c.z + _u.z * SKULL.r.z);
       const phi = Math.atan2(p.x - SKULL.c.x, p.z - SKULL.c.z);
       const hl = hairline(phi);
-      if (p.y < hl + (rand() - 0.5) * 0.5) continue;
+      // fringes root a little lower and denser, so no bare strip shows above them
+      const fringe = style.bang > 0 && Math.abs(phi) < 0.95;
+      if (p.y < hl - (fringe ? 0.6 : 0) + (rand() - 0.5) * 0.5) continue;
       const bangRoot = isBangRoot(style, p.y, phi);
       const mode = bangRoot ? style.bangComb : style.comb;
       let len = lengthAt(style, p.y, phi) * (1 + (rand() - 0.5) * 0.25 * (1 + style.messy));
@@ -234,7 +236,7 @@ export class Hair {
       if (style.tie && !bangRoot) {
         const start = pts.length / 3;
         const cnt = growTied(style, p, rand, pts);
-        roots.push(start); counts.push(cnt);
+        roots.push(start); counts.push(cnt); bangOf.push(0);
         continue;
       }
       combAt(style, p, n, t, comb, mode);
@@ -289,6 +291,7 @@ export class Hair {
       if (style.wave) cnt = waveStrand(pts, start, cnt, style.wave, wPhase, b1);
       roots.push(start);
       counts.push(cnt);
+      bangOf.push(bangRoot ? 1 : 0);
     }
     clumpAndFly(style, isLong, pts, roots, counts, rand);
     // one hidden point past every tip, so the shader always has a "next" point
@@ -317,7 +320,8 @@ export class Hair {
         const k = r0 + i, f = cnt > 1 ? i / (cnt - 1) : 0;
         c.setHSL(hsl.h, clamp(hsl.s + tint * 0.5, 0, 1), clamp(hsl.l * (0.55 + 0.75 * f) + tint * 0.25 + 0.02, 0, 0.95));
         C[k * 3] = c.r; C[k * 3 + 1] = c.g; C[k * 3 + 2] = c.b;
-        stiffK[k] = i === 0 ? 1 : mix(0.5, 0.012, Math.pow(f, 0.6)) * (0.25 + 0.75 * style.stiff) + (isLong ? 0 : 0.25);
+        stiffK[k] = i === 0 ? 1 : mix(0.5, 0.012, Math.pow(f, 0.6)) * (0.25 + 0.75 * style.stiff) * (isLong && !style.tie && !bangOf[s] ? 0.75 : 1) + (isLong ? 0 : 0.25); // long hair: a looser pull back to shape, so it flows
+        if (bangOf[s] && i > 0) stiffK[k] = Math.max(stiffK[k], 0.1); // a fringe falls back into place
         if (style.coil && !style.wave) stiffK[k] = Math.max(stiffK[k], 0.7); // springy coils keep their shape
         if (i > 0) {
           idx.push(k - 1, k);
@@ -375,7 +379,8 @@ export class Hair {
         const qx = e[0] * px + e[3] * py + e[6] * pz, qy = e[1] * px + e[4] * py + e[7] * pz, qz = e[2] * px + e[5] * py + e[8] * pz;
         x = nx; y = ny; z = nz; px = qx; py = qy; pz = qz;
       }
-      let vx = (x - px) * 0.9, vy = (y - py) * 0.9, vz = (z - pz) * 0.9;
+      const dmp = this.isLong ? 0.94 : 0.9; // long hair keeps swinging a little longer
+      let vx = (x - px) * dmp, vy = (y - py) * dmp, vz = (z - pz) * dmp;
       const vm = Math.hypot(vx, vy, vz);
       if (vm > 1.5) { const g = 1.5 / vm; vx *= g; vy *= g; vz *= g; } // no strand outruns a fast head shake
       prev[i] = x; prev[i + 1] = y; prev[i + 2] = z;
@@ -388,6 +393,7 @@ export class Hair {
     // head space <-> world (body) space, for resting on the neck and shoulders
     const W = new THREE.Matrix4().makeRotationFromQuaternion(headQ).elements;
     const body = this.body !== false && this.isLong;
+    const ftl = this.isLong ? 0.82 : 0.9;
     // length constraints, root -> tip, then collision
     for (let s = 0; s < this.roots.length; s++) {
       const r0 = this.roots[s], cnt = this.counts[s];
@@ -407,7 +413,7 @@ export class Hair {
         }
         if (body) bodyCollide(pos, i, W);
         // follow-the-leader damping: most of a correction must not turn into speed
-        prev[i] += (pos[i] - ox) * 0.9; prev[i + 1] += (pos[i + 1] - oy) * 0.9; prev[i + 2] += (pos[i + 2] - oz) * 0.9;
+        prev[i] += (pos[i] - ox) * ftl; prev[i + 1] += (pos[i + 1] - oy) * ftl; prev[i + 2] += (pos[i + 2] - oz) * ftl;
       }
       const t = (r0 + cnt - 1) * 3, ph = t + 3, q = cnt > 1 ? t - 3 : t;
       pos[ph] = 2 * pos[t] - pos[q]; pos[ph + 1] = 2 * pos[t + 1] - pos[q + 1]; pos[ph + 2] = 2 * pos[t + 2] - pos[q + 2];
