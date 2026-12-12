@@ -21,6 +21,7 @@ Scan your face with your phone, become a 3D model, and try haircuts before you s
 npm install
 npm run dev      # http://localhost:5173
 npm run build    # static site in dist/
+npm run deploy   # build + deploy to Cloudflare (wrangler)
 ```
 
 Camera access needs HTTPS (or localhost).

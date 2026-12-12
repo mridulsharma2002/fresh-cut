@@ -7,7 +7,8 @@
     "prebuild": "node scripts/copy-wasm.js",
     "dev": "vite",
     "build": "vite build",
-    "preview": "vite preview"
+    "preview": "vite preview",
+    "deploy": "npm run build && wrangler deploy"
   },
   "license": "MIT",
   "dependencies": {
