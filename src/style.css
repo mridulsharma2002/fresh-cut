@@ -61,3 +61,7 @@ h1 { font-size: clamp(40px, 11vw, 58px); line-height: .98; margin: 0 0 14px; fon
 .tab { background: transparent; border: 0; font: inherit; font-weight: 800; font-size: 13px; color: var(--mute); padding: 4px 8px; border-radius: 8px; }
 .tab.on { color: var(--ink); background: #f1ebe1; }
 .chip[hidden] { display: none; }
+/* keep the style panel reachable on short or mid-size screens */
+.sheet { max-height: 52vh; overflow-y: auto; }
+@media (min-width: 600px) and (max-width: 899px) { .row { flex-wrap: wrap; } }
+@media (min-width: 900px) { .sheet { max-height: calc(100vh - 32px); } }
