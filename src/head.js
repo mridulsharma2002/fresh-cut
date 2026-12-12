@@ -77,9 +77,13 @@ export class HeadScene {
       // neck from the photo, which already matches
       const y = CANON[i * 3 + 1];
       const low = Math.min(1, Math.max(0, (-y - 1) / 4));
-      edge[i] = Math.max(Math.min(1, ring[i] / 3), low);
+      edge[i] = 1; void low; // real hair is masked out of the photos now, so no fade is needed
     }
     g.setAttribute('edge', new THREE.BufferAttribute(edge, 1));
+    // the face's outer rings dissolve into the head behind it, so it doesn't read as a mask
+    const rim = new Float32Array(468);
+    for (let i = 0; i < 468; i++) rim[i] = Math.min(1, ring[i] / 2.5);
+    g.setAttribute('rim', new THREE.BufferAttribute(rim, 1));
     g.computeVertexNormals();
     this.faceGeom = g;
     this.faceMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.75, metalness: 0 });
@@ -87,10 +91,10 @@ export class HeadScene {
       sh.uniforms.skinTone = { value: this.skin };
       this._faceShader = sh;
       sh.vertexShader = sh.vertexShader
-        .replace('#include <common>', '#include <common>\nattribute float edge;\nvarying float vEdge;')
-        .replace('#include <begin_vertex>', '#include <begin_vertex>\nvEdge = edge;');
+        .replace('#include <common>', '#include <common>\nattribute float edge;\nattribute float rim;\nvarying float vEdge;\nvarying float vRim;')
+        .replace('#include <begin_vertex>', '#include <begin_vertex>\nvEdge = edge;\nvRim = rim;');
       sh.fragmentShader = sh.fragmentShader
-        .replace('#include <common>', '#include <common>\nvarying float vEdge;\nuniform vec3 skinTone;')
+        .replace('#include <common>', '#include <common>\nvarying float vEdge;\nvarying float vRim;\nuniform vec3 skinTone;')
         .replace('#include <map_fragment>', '#include <map_fragment>\ndiffuseColor.rgb = mix(skinTone, diffuseColor.rgb, smoothstep(0.0, 1.0, vEdge));');
     };
     this.face = new THREE.Mesh(g, this.faceMat);
@@ -285,6 +289,19 @@ export class HeadScene {
     this.photoW = new Float32Array(n);
     const pv = (views || []).map((x, i) => prepView(x, i === 0));
     const ext = atlas ? this._edgeColors(atlas) : null;
+    if (ext) {
+      // the head's base skin = the skin at the sides of the face border (cheeks, temples),
+      // so face and head meet without a colour step
+      const vals = [];
+      for (let k = 0; k < ext.idx.length; k++) if (Math.abs(this.facePos[ext.idx[k] * 3]) > 5 && this.facePos[ext.idx[k] * 3 + 1] > -3 && this.facePos[ext.idx[k] * 3 + 1] < 4) vals.push([ext.col[k * 3], ext.col[k * 3 + 1], ext.col[k * 3 + 2]]);
+      if (vals.length > 8) {
+        vals.sort((a, b) => a[0] + a[1] + a[2] - (b[0] + b[1] + b[2]));
+        const mid = vals.slice(Math.floor(vals.length * 0.35), Math.floor(vals.length * 0.85));
+        this.skin.setRGB(...[0, 1, 2].map((c) => mid.reduce((t, x) => t + x[c], 0) / mid.length));
+        this.skinMat.color.copy(this.skin);
+        this.faceMat.userData.skin?.value.copy(this.skin);
+      }
+    }
     const v = new THREE.Vector3(), nrm = new THREE.Vector3(), c = new THREE.Color();
     const paint = (pos, i, normal, out, ow, isEar) => {
       let wSum = 0, r = 0, g = 0, b = 0;
@@ -306,21 +323,21 @@ export class HeadScene {
           const d = dx * dx + dy * dy + dz * dz;
           if (d < best) { best = d; bi = k; }
         }
-        ew = Math.exp(-best / 110) * (isEar ? 0.5 : 1);
+        ew = Math.exp(-best / 400) * (isEar ? 0.5 : 1);
         if (wSum > 1e-3) { r /= wSum; g /= wSum; b /= wSum; } else { r = this.skin.r; g = this.skin.g; b = this.skin.b; }
-        const pw = Math.min(1, wSum * 1.4);
+        const pw = Math.min(1, wSum * 1.4) * 0.55; // photos tint the head; the face border colour leads
         const t = ew / (ew + pw * (1 - ew) + 1e-6);
         r = r + (ext.col[bi * 3] - r) * t; g = g + (ext.col[bi * 3 + 1] - g) * t; b = b + (ext.col[bi * 3 + 2] - b) * t;
         wSum = Math.max(pw, ew); r *= wSum; g *= wSum; b *= wSum;
         if (wSum < 1e-3) return;
-        const band = isEar ? 1 : 1 - smooth(1.5, 5.5, pos.y);
+        const band = 1; // real hair and the room are masked out of the photos, so the whole head can take their colour
         out[i * 3] = r / wSum; out[i * 3 + 1] = g / wSum; out[i * 3 + 2] = b / wSum;
         ow[i] = wSum * band;
         return;
       }
       if (wSum < 1e-3) return;
       // only the lower head: jaw, cheeks behind the mask, ears, nape
-      const band = isEar ? 1 : 1 - smooth(1.5, 5.5, pos.y);
+      const band = 1; // real hair and the room are masked out of the photos, so the whole head can take their colour
       out[i * 3] = r / wSum; out[i * 3 + 1] = g / wSum; out[i * 3 + 2] = b / wSum;
       ow[i] = Math.min(1, wSum * 1.4) * band;
     };

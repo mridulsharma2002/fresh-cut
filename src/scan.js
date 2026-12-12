@@ -13,7 +13,7 @@
 // eyes and mouth because no two views line up perfectly.
 import * as THREE from 'three';
 import { CANON, CANON_UV, TRIS } from './canon.js';
-import { canonicalize, personMask } from './face.js';
+import { canonicalize, segmentParts } from './face.js';
 
 const DEG = 180 / Math.PI;
 export const STEPS = [
@@ -158,16 +158,49 @@ export class FaceScanner {
     const skin = sampleSkin(front);
     for (const v of sides) v.gain = exposureGain(front, v);
     front.gain = new THREE.Vector3(1, 1, 1);
+    // which pixels are you, your real hair, or the room, in every photo
+    for (const v of [front, ...sides]) v.parts = v.parts || (await segmentParts(v.img));
     const atlas = bakeAtlas(front, sides, size, skin);
-    const mask = await personMask(front.img);
+    const mask = front.parts ? bustMask(front) : null;
     const shirt = sampleShirt(front, mask);
-    front.mask = mask;
-    for (const v of sides) v.mask = await personMask(v.img); // keeps background out of the head colours
+    front.mask = front.parts?.keep || null;
+    for (const v of sides) v.mask = v.parts?.keep || null; // no room, no real hair in the head colours
     return { atlas, uv: CANON_UV, C, skin, front, mask, shirt, all: [front, ...sides], views: 1 + sides.length };
   }
 }
 
 // Per-channel gain that makes view `v` match the front photo, from points both see well.
+// Where on the face your real hair can be: above the brows, and the sideburns.
+const UPPER = (() => {
+  const u = new Float32Array(468);
+  for (let k = 0; k < 468; k++) {
+    const x = Math.abs(CANON[k * 3]), y = CANON[k * 3 + 1];
+    u[k] = Math.max(smooth(5.4, 6.6, y), smooth(6.2, 7.2, x) * smooth(-3.5, -1.5, y));
+  }
+  return u;
+})();
+
+// Body cut-out: you minus the room. Your real hair is dropped too, except under
+// the chin and along the jaw, where a beard can look like hair to the segmenter.
+function bustMask(front) {
+  const { person, keep } = front.parts;
+  const w = front.img.width, h = front.img.height;
+  const out = document.createElement('canvas'); out.width = w; out.height = h;
+  const g = out.getContext('2d');
+  g.drawImage(keep, 0, 0);
+  const lm = front.lm;
+  const jaw = [234, 93, 132, 58, 172, 136, 150, 149, 176, 148, 152, 377, 400, 378, 379, 365, 397, 288, 361, 323, 454];
+  g.save();
+  g.beginPath();
+  jaw.forEach((k, i) => { const x = lm[k].x * w, y = lm[k].y * h; i ? g.lineTo(x, y) : g.moveTo(x, y); });
+  const chinY = lm[152].y * h, faceH = (lm[152].y - lm[10].y) * h;
+  g.lineTo(lm[454].x * w, chinY + faceH * 0.35); g.lineTo(lm[234].x * w, chinY + faceH * 0.35);
+  g.closePath(); g.clip();
+  g.drawImage(person, 0, 0);
+  g.restore();
+  return out;
+}
+
 function exposureGain(front, v) {
   const gf = front.img.getContext('2d', { willReadFrequently: true });
   const gv = v.img.getContext('2d', { willReadFrequently: true });
@@ -209,14 +242,17 @@ function bakeAtlas(front, sides, size, skin) {
     }
     g.setAttribute('src', new THREE.BufferAttribute(src, 2));
     g.setAttribute('wt', new THREE.BufferAttribute(wt, 1));
+    g.setAttribute('up', new THREE.BufferAttribute(UPPER, 1));
     g.setIndex(new THREE.BufferAttribute(TRIS, 1));
     const tex = new THREE.CanvasTexture(v.img);
     tex.colorSpace = THREE.NoColorSpace;
     tex.minFilter = THREE.LinearFilter;
+    const keepTex = v.parts?.keep ? new THREE.CanvasTexture(v.parts.keep) : null;
     const mat = new THREE.ShaderMaterial({
-      uniforms: { img: { value: tex }, gain: { value: gain } },
-      vertexShader: 'attribute vec2 src; attribute float wt; varying vec2 vSrc; varying float vW; void main(){ vSrc=src; vW=wt; gl_Position=vec4(position.xy,0.,1.); }',
-      fragmentShader: 'uniform sampler2D img; uniform vec3 gain; varying vec2 vSrc; varying float vW; void main(){ vec3 c=min(texture2D(img,vSrc).rgb*gain, vec3(1.)); gl_FragColor=vec4(c*vW, vW); }',
+      uniforms: { img: { value: tex }, gain: { value: gain }, keep: { value: keepTex }, useKeep: { value: keepTex ? 1 : 0 } },
+      vertexShader: 'attribute vec2 src; attribute float wt; attribute float up; varying vec2 vSrc; varying float vW; varying float vUp; void main(){ vSrc=src; vW=wt; vUp=up; gl_Position=vec4(position.xy,0.,1.); }',
+      // your real hair (forehead, temples, sideburns) is dropped, so the new cut sits on clean skin
+      fragmentShader: 'uniform sampler2D img; uniform sampler2D keep; uniform float useKeep; uniform vec3 gain; varying vec2 vSrc; varying float vW; varying float vUp; void main(){ vec3 c=min(texture2D(img,vSrc).rgb*gain, vec3(1.)); float k = useKeep > 0.5 ? mix(1.0, texture2D(keep, vSrc).a, vUp) : 1.0; float w = vW * k * k; gl_FragColor=vec4(c*w, w); }',
       blending: THREE.CustomBlending, blendEquation: THREE.AddEquation, blendSrc: THREE.OneFactor, blendDst: THREE.OneFactor,
       blendSrcAlpha: THREE.OneFactor, blendDstAlpha: THREE.OneFactor,
       depthTest: false, depthWrite: false, side: THREE.DoubleSide,
@@ -224,7 +260,7 @@ function bakeAtlas(front, sides, size, skin) {
     const scene = new THREE.Scene();
     scene.add(new THREE.Mesh(g, mat));
     renderer.render(scene, cam);
-    g.dispose(); mat.dispose(); tex.dispose();
+    g.dispose(); mat.dispose(); tex.dispose(); keepTex?.dispose();
   };
   // front photo: full weight wherever it sees the surface reasonably well
   draw(front, (k) => Math.max(0.02, frontW[k]), new THREE.Vector3(1, 1, 1));

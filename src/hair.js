@@ -38,7 +38,7 @@ export const STYLES = {
   bobbangs: { name: 'Bob + bangs', group: 'long', top: 17, side: 15, back: 13, fade: 0, comb: 'part', lift: 0.05, front: 0, curl: 0, stiff: 0.35, messy: 0.06, bang: 7.5, bangComb: 'blunt' },
   layers: { name: 'Long layers', group: 'long', top: 34, side: 30, back: 40, fade: 0, comb: 'part', lift: 0.06, front: 0, curl: 0.06, stiff: 0.2, messy: 0.22 },
   curtain: { name: 'Curtain bangs', group: 'long', top: 34, side: 30, back: 40, fade: 0, comb: 'part', lift: 0.06, front: 0, curl: 0.06, stiff: 0.2, messy: 0.18, bang: 10, bangComb: 'curtain' },
-  waves: { name: 'Long waves', group: 'long', top: 36, side: 32, back: 42, fade: 0, comb: 'part', lift: 0.08, front: 0, curl: 0.75, wave: 5, stiff: 0.2, messy: 0.25 },
+  waves: { name: 'Long waves', group: 'long', top: 36, side: 32, back: 42, fade: 0, comb: 'part', lift: 0.08, front: 0, curl: 0.75, wave: 7, stiff: 0.2, messy: 0.25 },
   ponytail: { name: 'Ponytail', group: 'long', top: 10, side: 10, back: 10, fade: 0, comb: 'tie', lift: 0, front: 0, curl: 0.04, stiff: 0.3, messy: 0.12, tie: 'pony', tieY: 4.5, tail: 28 },
   bun: { name: 'Top bun', group: 'long', top: 10, side: 10, back: 10, fade: 0, comb: 'tie', lift: 0, front: 0, curl: 0, stiff: 0.8, messy: 0.15, tie: 'bun', tieY: 11.5, tail: 16 },
 };
@@ -186,21 +186,16 @@ function growTied(st, root, rand, pts) {
 export class Hair {
   constructor() {
     this.geom = new THREE.BufferGeometry();
-    this.mat = new THREE.LineBasicMaterial({ vertexColors: true, transparent: true, opacity: 0.95 });
+    // Strand shading (Kajiya-Kay): light along each hair's direction, two highlights
+    // (a white sheen and a softer coloured one), so hair shows texture and shine.
+    // WebGL lines are 1 device pixel, which reads thin on a 3x phone screen, so the
+    // same strands are drawn twice more, nudged a fraction of a pixel (~3 px wide).
+    this.px = { value: new THREE.Vector2(0.004, 0.002) };
+    this.mat = hairMaterial(this.px, 0, 0);
     this.mesh = new THREE.LineSegments(this.geom, this.mat);
     this.mesh.frustumCulled = false;
-    // WebGL lines are 1 device pixel, which reads thin on a 3x phone screen.
-    // Draw the same strands twice more, nudged a fraction of a pixel, so each
-    // strand is ~3 px wide. Shares the geometry: no extra physics cost.
-    this.px = { value: new THREE.Vector2(0.004, 0.002) };
     this.extra = [[1, 0], [0, 1]].map(([ax, ay]) => {
-      const m = new THREE.LineBasicMaterial({ vertexColors: true, transparent: true, opacity: 0.95 });
-      m.onBeforeCompile = (sh) => {
-        sh.uniforms.uPx = this.px;
-        sh.vertexShader = 'uniform vec2 uPx;\n' + sh.vertexShader.replace('#include <project_vertex>', `#include <project_vertex>\n  gl_Position.xy += vec2(${ax}.0 * uPx.x, ${ay}.0 * uPx.y) * gl_Position.w;`);
-      };
-      m.customProgramCacheKey = () => 'hairoff' + ax + ay;
-      const l = new THREE.LineSegments(this.geom, m);
+      const l = new THREE.LineSegments(this.geom, hairMaterial(this.px, ax, ay));
       l.frustumCulled = false;
       this.mesh.add(l);
       return l;
@@ -214,7 +209,8 @@ export class Hair {
     this.style = style;
     const rand = rng(1234);
     const isLong = style.top > 12 || style.back > 12 || !!style.tie;
-    const N = Math.round((isLong ? (style.wave ? 6000 : 8000) : style.coil ? 9000 : 15000) * density);
+    this.isLong = isLong;
+    const N = Math.round((isLong ? (style.wave ? 4800 : 8000) : style.coil ? 9000 : 15000) * density);
     const col = new THREE.Color(colorHex);
     const roots = [], counts = [];
     const pts = [];
@@ -260,7 +256,7 @@ export class Hair {
       const curlR = coiled ? style.curl * (0.55 + rand() * 0.35) * (style.coil > 3 ? 0.9 : 0.95) : style.curl * (0.35 + rand() * 0.3);
       const pitch = (style.coil || 3) * (0.8 + rand() * 0.4);
       const axis = p.clone();
-      const wPhase = Math.atan2(p.x, p.z) * 1.5 + rand() * 0.6; // neighbours wave together
+      const wPhase = Math.atan2(p.x, p.z) * 1.2 + p.y * 0.05; // neighbours wave together
       for (let i = 1; i <= segs; i++) {
         const f = i / segs;
         // gravity bends the strand more the longer it is and the further from the root
@@ -294,7 +290,20 @@ export class Hair {
       roots.push(start);
       counts.push(cnt);
     }
-    const P = new Float32Array(pts);
+    clumpAndFly(style, isLong, pts, roots, counts, rand);
+    // one hidden point past every tip, so the shader always has a "next" point
+    // to take the strand's direction from (keeps tips shaded right)
+    const out = [], roots2 = [];
+    for (let s = 0; s < roots.length; s++) {
+      const r0 = roots[s], cnt = counts[s];
+      roots2.push(out.length / 3);
+      for (let i = 0; i < cnt * 3; i++) out.push(pts[r0 * 3 + i]);
+      const t = (r0 + cnt - 1) * 3, q = cnt > 1 ? t - 3 : t;
+      for (let c = 0; c < 3; c++) out.push(2 * pts[t + c] - pts[q + c] + (cnt > 1 ? 0 : 0.1));
+    }
+    out.push(0, 0, 0); // padding read by the last "next" lookup
+    roots.length = 0; roots.push(...roots2);
+    const P = new Float32Array(out);
     const C = new Float32Array(P.length);
     const idx = [];
     const stiffK = new Float32Array(P.length / 3);
@@ -325,9 +334,12 @@ export class Hair {
     this.counts = counts;
     this.geom.dispose();
     this.geom = new THREE.BufferGeometry();
-    this.posAttr = new THREE.BufferAttribute(this.pos, 3);
-    this.posAttr.setUsage(THREE.DynamicDrawUsage);
-    this.geom.setAttribute('position', this.posAttr);
+    // position and the next point share one buffer: one upload per frame
+    this.posBuf = new THREE.InterleavedBuffer(this.pos, 3);
+    this.posBuf.setUsage(THREE.DynamicDrawUsage);
+    this.posAttr = this.posBuf;
+    this.geom.setAttribute('position', new THREE.InterleavedBufferAttribute(this.posBuf, 3, 0));
+    this.geom.setAttribute('nextPos', new THREE.InterleavedBufferAttribute(this.posBuf, 3, 3));
     this.geom.setAttribute('color', new THREE.BufferAttribute(C, 3));
     this.geom.setIndex(idx);
     this.mesh.geometry = this.geom;
@@ -337,7 +349,7 @@ export class Hair {
 
   // headQ: current head rotation (world). Points live in head space; when the head
   // turns we counter-rotate them so they keep their momentum in the world.
-  setClip(planes) { this.mat.clippingPlanes = planes; for (const l of this.extra) l.material.clippingPlanes = planes; }
+  setClip(planes) { for (const m of [this.mat, ...this.extra.map((l) => l.material)]) { m.clippingPlanes = planes; m.clipping = true; } }
   // width of the extra strokes, in CSS pixels of the canvas
   setPixel(w, h, k = 0.75) { this.px.value.set((2 / w) * k, (2 / h) * k); }
 
@@ -363,7 +375,9 @@ export class Hair {
         const qx = e[0] * px + e[3] * py + e[6] * pz, qy = e[1] * px + e[4] * py + e[7] * pz, qz = e[2] * px + e[5] * py + e[8] * pz;
         x = nx; y = ny; z = nz; px = qx; py = qy; pz = qz;
       }
-      const vx = (x - px) * 0.9, vy = (y - py) * 0.9, vz = (z - pz) * 0.9;
+      let vx = (x - px) * 0.9, vy = (y - py) * 0.9, vz = (z - pz) * 0.9;
+      const vm = Math.hypot(vx, vy, vz);
+      if (vm > 1.5) { const g = 1.5 / vm; vx *= g; vy *= g; vz *= g; } // no strand outruns a fast head shake
       prev[i] = x; prev[i + 1] = y; prev[i + 2] = z;
       const s = stiffK[k];
       x += vx + gx + (rest[i] - x) * s;
@@ -371,11 +385,15 @@ export class Hair {
       z += vz + gz + (rest[i + 2] - z) * s;
       pos[i] = x; pos[i + 1] = y; pos[i + 2] = z;
     }
+    // head space <-> world (body) space, for resting on the neck and shoulders
+    const W = new THREE.Matrix4().makeRotationFromQuaternion(headQ).elements;
+    const body = this.body !== false && this.isLong;
     // length constraints, root -> tip, then collision
     for (let s = 0; s < this.roots.length; s++) {
       const r0 = this.roots[s], cnt = this.counts[s];
       for (let j = 1; j < cnt; j++) {
         const k = r0 + j, i = k * 3, a = i - 3;
+        const ox = pos[i], oy = pos[i + 1], oz = pos[i + 2];
         let dx = pos[i] - pos[a], dy = pos[i + 1] - pos[a + 1], dz = pos[i + 2] - pos[a + 2];
         const d = Math.hypot(dx, dy, dz) || 1e-6;
         const f = restLen[k] / d;
@@ -387,7 +405,12 @@ export class Hair {
           const g = 1.01 / l;
           pos[i] = SKULL.c.x + ux * g * SKULL.r.x; pos[i + 1] = SKULL.c.y + uy * g * SKULL.r.y; pos[i + 2] = SKULL.c.z + uz * g * SKULL.r.z;
         }
+        if (body) bodyCollide(pos, i, W);
+        // follow-the-leader damping: most of a correction must not turn into speed
+        prev[i] += (pos[i] - ox) * 0.9; prev[i + 1] += (pos[i + 1] - oy) * 0.9; prev[i + 2] += (pos[i + 2] - oz) * 0.9;
       }
+      const t = (r0 + cnt - 1) * 3, ph = t + 3, q = cnt > 1 ? t - 3 : t;
+      pos[ph] = 2 * pos[t] - pos[q]; pos[ph + 1] = 2 * pos[t + 1] - pos[q + 1]; pos[ph + 2] = 2 * pos[t + 2] - pos[q + 2];
     }
     this.posAttr.needsUpdate = true;
   }
@@ -401,7 +424,7 @@ function waveStrand(pts, start, cnt, lambda, phase, side) {
   const cum = [0];
   for (let i = 1; i < cnt; i++) cum.push(cum[i - 1] + Math.hypot(src[i * 3] - src[i * 3 - 3], src[i * 3 + 1] - src[i * 3 - 2], src[i * 3 + 2] - src[i * 3 - 1]));
   const L = cum[cnt - 1];
-  const n = Math.max(2, Math.min(36, Math.ceil(L / 0.9)));
+  const n = Math.max(2, Math.min(56, Math.ceil(L / 0.65)));
   let j = 0;
   for (let k = 0; k < n; k++) {
     const d = (k / (n - 1)) * L;
@@ -414,4 +437,114 @@ function waveStrand(pts, start, cnt, lambda, phase, side) {
     }
   }
   return n;
+}
+
+function hairMaterial(px, ax, ay) {
+  return new THREE.ShaderMaterial({
+    uniforms: { uPx: px, uOff: { value: new THREE.Vector2(ax, ay) } },
+    vertexColors: true, transparent: true, clipping: true,
+    vertexShader: `
+      #include <common>
+      #include <clipping_planes_pars_vertex>
+      attribute vec3 nextPos;
+      uniform vec2 uPx; uniform vec2 uOff;
+      varying vec3 vCol; varying vec3 vT; varying vec3 vPos;
+      void main() {
+        vec4 mvPosition = modelViewMatrix * vec4(position, 1.0);
+        vec3 nx = (modelViewMatrix * vec4(nextPos, 1.0)).xyz;
+        vT = nx - mvPosition.xyz;
+        vCol = color; vPos = mvPosition.xyz;
+        gl_Position = projectionMatrix * mvPosition;
+        gl_Position.xy += uOff * uPx * gl_Position.w;
+        #include <clipping_planes_vertex>
+      }`,
+    fragmentShader: `
+      #include <common>
+      #include <clipping_planes_pars_fragment>
+      varying vec3 vCol; varying vec3 vT; varying vec3 vPos;
+      void main() {
+        #include <clipping_planes_fragment>
+        vec3 T = normalize(vT + vec3(1e-6));
+        vec3 V = normalize(-vPos);
+        vec3 L1 = normalize(vec3(0.45, 0.85, 0.55));   // key light, up and to the right
+        vec3 L2 = normalize(vec3(-0.6, 0.2, 0.4));     // soft fill
+        float d1 = sqrt(max(0.0, 1.0 - pow(dot(T, L1), 2.0)));
+        float d2 = sqrt(max(0.0, 1.0 - pow(dot(T, L2), 2.0)));
+        vec3 H = normalize(L1 + V);
+        float th = dot(T, H);
+        float s1 = pow(sqrt(max(0.0, 1.0 - pow(th + 0.12, 2.0))), 90.0);  // white sheen
+        float s2 = pow(sqrt(max(0.0, 1.0 - pow(th - 0.16, 2.0))), 22.0);  // coloured, wider
+        vec3 c = vCol * (0.28 + 0.62 * d1 + 0.22 * d2) + vec3(0.15) * s1 + vCol * 0.55 * s2;
+        gl_FragColor = vec4(c, 0.95);
+        #include <colorspace_fragment>
+      }`,
+  });
+}
+
+// Real hair clumps: neighbouring strands share a path toward their tips. A few
+// flyaways break the outline so it doesn't look like a helmet.
+function clumpAndFly(style, isLong, pts, roots, counts, rand) {
+  if (style.coil && !style.wave) return; // coils are their own clumps
+  const amt = style.clump ?? (isLong ? 0.55 : 0.4);
+  const cell = isLong ? 1.6 : 1.1;
+  const guides = new Map();
+  for (let s = 0; s < roots.length; s++) {
+    const r0 = roots[s] * 3, cnt = counts[s];
+    const key = Math.floor(pts[r0] / cell) + ',' + Math.floor(pts[r0 + 1] / cell) + ',' + Math.floor(pts[r0 + 2] / cell);
+    const g = guides.get(key);
+    if (!g) { guides.set(key, s); continue; }
+    const g0 = roots[g] * 3, gc = counts[g];
+    if (gc < 2 || cnt < 2) continue;
+    // pull toward the guide strand's shape, offset to start at our own root
+    const ox = pts[r0] - pts[g0], oy = pts[r0 + 1] - pts[g0 + 1], oz = pts[r0 + 2] - pts[g0 + 2];
+    // only clump strands that already go the same way (a bang next to a side strand doesn't)
+    const te = (r0 + (cnt - 1) * 3), ge = (g0 + (gc - 1) * 3);
+    const tipGap = Math.hypot(pts[te] - pts[ge] - ox, pts[te + 1] - pts[ge + 1] - oy, pts[te + 2] - pts[ge + 2] - oz);
+    let len = 0; for (let i = 1; i < cnt; i++) len += Math.hypot(pts[r0 + i * 3] - pts[r0 + i * 3 - 3], pts[r0 + i * 3 + 1] - pts[r0 + i * 3 - 2], pts[r0 + i * 3 + 2] - pts[r0 + i * 3 - 1]);
+    if (tipGap > Math.max(1.2, len * 0.35)) continue;
+    const a = amt * (0.7 + rand() * 0.5);
+    for (let i = 1; i < cnt; i++) {
+      const f = i / (cnt - 1), gi = f * (gc - 1), j = Math.floor(gi), t = gi - j, j2 = Math.min(gc - 1, j + 1);
+      const w = a * Math.pow(f, 1.1), keepRoot = 1 - f * 0.85; // tips meet, roots stay spread
+      for (let c = 0; c < 3; c++) {
+        const gp = pts[g0 + j * 3 + c] * (1 - t) + pts[g0 + j2 * 3 + c] * t;
+        const target = gp + (c === 0 ? ox : c === 1 ? oy : oz) * keepRoot;
+        pts[r0 + i * 3 + c] += (target - pts[r0 + i * 3 + c]) * w;
+      }
+    }
+  }
+  // flyaways: ~2.5% of strands drift off their clump near the tip
+  for (let s = 0; s < roots.length; s++) {
+    if (rand() > 0.025) continue;
+    const r0 = roots[s] * 3, cnt = counts[s];
+    const dx = rand() - 0.5, dy = rand() * 0.4, dz = rand() - 0.5;
+    const mag = (isLong ? 0.8 : 0.6) * (0.5 + rand());
+    for (let i = 1; i < cnt; i++) {
+      const f = i / Math.max(1, cnt - 1), k = mag * f * f;
+      pts[r0 + i * 3] += dx * k; pts[r0 + i * 3 + 1] += dy * k; pts[r0 + i * 3 + 2] += dz * k;
+    }
+  }
+}
+
+// Neck and shoulders, in world space (they don't turn with the head). W is the
+// head rotation (column-major); points are in head space.
+function bodyCollide(pos, i, W) {
+  const x = pos[i], y = pos[i + 1], z = pos[i + 2];
+  let wx = W[0] * x + W[4] * y + W[8] * z, wy = W[1] * x + W[5] * y + W[9] * z, wz = W[2] * x + W[6] * y + W[10] * z;
+  if (wy > -7) return;
+  let hit = false;
+  // neck: a cylinder under the head
+  const nx = wx, nz = wz + 4.6, nr = Math.hypot(nx, nz);
+  if (wy > -20 && nr < 5.9) { const g = 5.9 / (nr || 1e-6); wx = nx * g; wz = nz * g - 4.6; hit = true; }
+  // shoulders: a sloping surface from the neck out to the arms
+  const ax = Math.abs(wx);
+  if (ax > 5 && wz > -13 && wz < 5) {
+    const top = -12.5 - 0.012 * (ax - 5) * (ax - 5);
+    if (wy < top && wy > top - 4) { wy = top; hit = true; }
+  }
+  if (!hit) return;
+  // back to head space (transpose)
+  pos[i] = W[0] * wx + W[1] * wy + W[2] * wz;
+  pos[i + 1] = W[4] * wx + W[5] * wy + W[6] * wz;
+  pos[i + 2] = W[8] * wx + W[9] * wy + W[10] * wz;
 }

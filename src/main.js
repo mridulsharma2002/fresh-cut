@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { loadLandmarker, detect, canonicalize } from './face.js';
+import { loadLandmarker, detect, canonicalize, preloadParts } from './face.js';
 import { HeadScene } from './head.js';
 import { STYLES, COLORS } from './hair.js';
 import { parseCut } from './parse.js';
@@ -44,6 +44,7 @@ async function startScan() {
     $('scanHint').textContent = 'Starting camera...';
     await startCamera();
     await loadLandmarker((t) => ($('scanHint').textContent = t));
+    preloadParts(); // the hair / skin / room model loads while you look around
   } catch (e) {
     console.error(e);
     $('scanHint').textContent = 'Camera or model unavailable: ' + (e.message || e) + '. Try the mannequin instead.';
