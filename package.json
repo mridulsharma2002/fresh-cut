@@ -1,0 +1,22 @@
+{
+  "name": "fresh-cut",
+  "version": "1.0.0",
+  "description": "Scan your face, become a 3D model, try haircuts. On-device.",
+  "scripts": {
+    "predev": "node scripts/copy-wasm.js",
+    "prebuild": "node scripts/copy-wasm.js",
+    "dev": "vite",
+    "build": "vite build",
+    "preview": "vite preview"
+  },
+  "license": "MIT",
+  "dependencies": {
+    "@mediapipe/tasks-vision": "^1.4.0",
+    "three": "^0.187.0"
+  },
+  "devDependencies": {
+    "vite": "^8.4.2"
+  },
+  "type": "module",
+  "private": true
+}

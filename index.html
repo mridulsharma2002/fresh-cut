@@ -1,0 +1,70 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <title>Fresh Cut: try a haircut on a 3D you</title>
+  <meta name="description" content="Scan your face with your phone, become a 3D model, and try haircuts before the chair. Runs on your device. No photo is uploaded." />
+  <meta name="theme-color" content="#f3efe8" />
+  <link rel="stylesheet" href="/src/style.css" />
+</head>
+<body>
+  <main id="app">
+    <section id="intro" class="screen on">
+      <div class="intro-card">
+        <p class="kicker">mridulmerges · mini project</p>
+        <h1>Try the cut<br />before the chair.</h1>
+        <p class="lede">Scan your face, become a 3D model, and try haircuts on yourself. Describe a cut like you would to your barber.</p>
+        <ul class="facts">
+          <li><b>478</b> face points tracked live</li>
+          <li><b>~10k</b> simulated hair strands</li>
+          <li><b>0 bytes</b> of your face uploaded</li>
+        </ul>
+        <button id="btnScan" class="big">Scan my face</button>
+        <button id="btnMannequin" class="ghost">Try on a mannequin</button>
+        <p class="fine">Everything runs in this browser tab. The camera frame never leaves your device and nothing is saved.</p>
+      </div>
+    </section>
+
+    <section id="scan" class="screen">
+      <div class="cam">
+        <video id="video" playsinline muted></video>
+        <canvas id="overlay"></canvas>
+        <div class="ring"><svg viewBox="0 0 100 100"><circle cx="50" cy="50" r="46" /><circle id="ringFill" cx="50" cy="50" r="46" /></svg></div>
+      </div>
+      <p id="scanHint" class="hint">Starting camera...</p>
+      <button id="btnCapture" class="big" disabled>Capture</button>
+    </section>
+
+    <section id="studio" class="screen">
+      <canvas id="three"></canvas>
+      <div class="badge">On-device · <span id="fps">0</span> fps · 0 bytes uploaded</div>
+      <video id="pip" playsinline muted></video>
+      <div class="tools">
+        <button id="btnMirror" class="chip">Mirror me</button>
+        <button id="btnSpin" class="chip">Spin</button>
+        <button id="btnCard" class="chip">Barber card</button>
+        <button id="btnRescan" class="chip">Rescan</button>
+      </div>
+      <div class="sheet">
+        <form id="describe">
+          <input id="cutText" autocomplete="off" placeholder="Describe it: skin fade, #2 on the sides, 3 inches on top" />
+          <button class="go">Cut</button>
+        </form>
+        <div id="ticket" class="ticket"></div>
+        <div id="styles" class="row"></div>
+        <div id="colors" class="row dots"></div>
+      </div>
+    </section>
+
+    <div id="cardView" class="modal" hidden>
+      <div class="modal-inner">
+        <img id="cardImg" alt="Front, side and back of the haircut" />
+        <div class="modal-actions"><a id="cardSave" class="big" download="fresh-cut-barber-card.png">Save image</a><button id="cardClose" class="ghost">Close</button></div>
+      </div>
+    </div>
+    <p id="status" class="status"></p>
+  </main>
+  <script type="module" src="/src/main.js"></script>
+</body>
+</html>
