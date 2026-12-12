@@ -2,3 +2,4 @@ node_modules
 dist
 public/wasm
 public/_rec
+public/_rec*
