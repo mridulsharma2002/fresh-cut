@@ -43,7 +43,7 @@ export class HeadScene {
     // long hair stops where the photo of your body fades out
     this.renderer.localClippingEnabled = true;
     this.hairClip = [new THREE.Plane(new THREE.Vector3(0, 1, 0), 33)];
-    this.hair.mat.clippingPlanes = this.hairClip;
+    this.hair.setClip(this.hairClip);
     this.root.add(this.hair.mesh);
     this.resize();
   }
@@ -215,7 +215,7 @@ export class HeadScene {
   thumb(style, color, W = 220, H = 260) {
     const keep = { style: this.style, color: this.hairColor };
     // separate hair so the main view never flickers
-    if (!this.thumbHair) { this.thumbHair = new Hair(); this.thumbHair.mat.clippingPlanes = this.hairClip; this.thumbHair.mesh.visible = false; this.root.add(this.thumbHair.mesh); }
+    if (!this.thumbHair) { this.thumbHair = new Hair(); this.thumbHair.setClip(this.hairClip); this.thumbHair.setPixel(W, H, 0.6); this.thumbHair.mesh.visible = false; this.root.add(this.thumbHair.mesh); }
     this.thumbHair.build(style, color, 0.6);
     const col = this.skullGeom.attributes.color;
     const saved = col.array.slice();
@@ -440,6 +440,7 @@ export class HeadScene {
     const c = this.renderer.domElement;
     const w = c.clientWidth || 1, h = c.clientHeight || 1;
     this.renderer.setSize(w, h, false);
+    this.hair.setPixel(w, h);
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
   }

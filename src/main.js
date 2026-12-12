@@ -175,7 +175,7 @@ function enterStudio(scan) {
   h.resize();
   if (scan) { h.setScan(scan); h.setBody(scan.front, scan.mask, scan.shirt); } else { h.setMannequin(); h.setBody(null); }
   applyStyle(current.key, current.style || STYLES[current.key], current.color);
-  setMirror(false);
+  setMirror(!!scan); // after a scan your head follows you right away
   refreshGallery();
 }
 

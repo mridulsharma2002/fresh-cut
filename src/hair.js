@@ -189,6 +189,22 @@ export class Hair {
     this.mat = new THREE.LineBasicMaterial({ vertexColors: true, transparent: true, opacity: 0.95 });
     this.mesh = new THREE.LineSegments(this.geom, this.mat);
     this.mesh.frustumCulled = false;
+    // WebGL lines are 1 device pixel, which reads thin on a 3x phone screen.
+    // Draw the same strands twice more, nudged a fraction of a pixel, so each
+    // strand is ~3 px wide. Shares the geometry: no extra physics cost.
+    this.px = { value: new THREE.Vector2(0.004, 0.002) };
+    this.extra = [[1, 0], [0, 1]].map(([ax, ay]) => {
+      const m = new THREE.LineBasicMaterial({ vertexColors: true, transparent: true, opacity: 0.95 });
+      m.onBeforeCompile = (sh) => {
+        sh.uniforms.uPx = this.px;
+        sh.vertexShader = 'uniform vec2 uPx;\n' + sh.vertexShader.replace('#include <project_vertex>', `#include <project_vertex>\n  gl_Position.xy += vec2(${ax}.0 * uPx.x, ${ay}.0 * uPx.y) * gl_Position.w;`);
+      };
+      m.customProgramCacheKey = () => 'hairoff' + ax + ay;
+      const l = new THREE.LineSegments(this.geom, m);
+      l.frustumCulled = false;
+      this.mesh.add(l);
+      return l;
+    });
     this.style = null;
     this.prevQ = new THREE.Quaternion();
     this.gravity = new THREE.Vector3(0, -1, 0);
@@ -315,11 +331,16 @@ export class Hair {
     this.geom.setAttribute('color', new THREE.BufferAttribute(C, 3));
     this.geom.setIndex(idx);
     this.mesh.geometry = this.geom;
+    for (const l of this.extra) l.geometry = this.geom;
     this.strandCount = roots.length;
   }
 
   // headQ: current head rotation (world). Points live in head space; when the head
   // turns we counter-rotate them so they keep their momentum in the world.
+  setClip(planes) { this.mat.clippingPlanes = planes; for (const l of this.extra) l.material.clippingPlanes = planes; }
+  // width of the extra strokes, in CSS pixels of the canvas
+  setPixel(w, h, k = 0.75) { this.px.value.set((2 / w) * k, (2 / h) * k); }
+
   step(headQ, dt = 1 / 60) {
     if (!this.pos) return;
     const Q = new THREE.Quaternion().copy(headQ).invert().multiply(this.prevQ);
