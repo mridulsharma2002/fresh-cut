@@ -76,3 +76,7 @@ h1 { font-size: clamp(40px, 11vw, 58px); line-height: .98; margin: 0 0 14px; fon
 .look.on i { box-shadow: 0 0 0 3px var(--ink); }
 .look.on span { color: var(--ink); font-weight: 900; }
 .look[hidden] { display: none; }
+.scanbtns { display: flex; gap: 10px; width: 100%; max-width: 420px; }
+.scanbtns .big { flex: 1; padding: 14px 12px; font-size: 16px; }
+.big.ghost { background: transparent; color: var(--ink); box-shadow: inset 0 0 0 2px var(--ink); }
+.big[hidden] { display: none; }

@@ -67,7 +67,8 @@ async function startScan() {
     drawGuide(ctx, w, h, r.lm, st, now);
     $('scanHint').textContent = st.hint;
     $('btnCapture').disabled = st.step === 0;
-    $('btnCapture').textContent = st.step === 0 ? 'Hold still for the front photo' : `Finish now (${st.views} of 5 angles)`;
+    $('btnCapture').textContent = st.step === 0 ? 'Hold still for the front photo' : `Finish now (${st.views} of 5)`;
+    $('btnSkip').hidden = !st.canSkip;
     renderSteps(st);
     if (st.done) finishScan();
   };
@@ -125,6 +126,7 @@ async function finishScan() {
   cancelAnimationFrame(scanLoop);
   if (!scanner || !scanner.views.front) { startScan(); return; }
   scanner.finish();
+  $('btnSkip').hidden = true;
   $('scanHint').textContent = 'Building your 3D head...';
   $('btnCapture').disabled = true;
   await new Promise((r) => setTimeout(r, 30));
@@ -154,7 +156,14 @@ function ensureHead() {
         const q = new THREE.Quaternion().setFromRotationMatrix(m);
         // mirror the motion so it moves like a mirror
         q.set(q.x, -q.y, -q.z, q.w);
-        head.setPose(q);
+        // a face is only tracked up to ~60 degrees of turn: anything past that is a
+        // bad fit (it can flip the head to face away), so clamp it
+        const e = new THREE.Euler().setFromQuaternion(q, 'YXZ');
+        const cl = (v, m) => Math.max(-m, Math.min(m, v));
+        const bad = Math.abs(e.y) > 1.6 || Math.abs(e.x) > 1.6; // a flip: keep the last good pose
+        e.set(cl(e.x, 0.6), cl(e.y, 1.0), cl(e.z, 0.5), 'YXZ');
+        q.setFromEuler(e);
+        if (!bad) head.setPose(q);
         head.setFaceShape(C);
       }
     } else if (spin) {
@@ -284,6 +293,7 @@ buildPickers();
 $('btnScan').onclick = () => startScan();
 $('btnMannequin').onclick = () => enterStudio(null);
 $('btnCapture').onclick = () => finishScan();
+$('btnSkip').onclick = () => { scanner?.skip(); };
 $('btnRescan').onclick = () => { setMirror(false); startScan(); };
 $('btnMirror').onclick = async () => {
   if (!stream) { try { await startCamera(); await loadLandmarker(status); status(''); } catch { status('Camera unavailable'); return; } }

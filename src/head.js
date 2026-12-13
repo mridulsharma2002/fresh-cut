@@ -397,7 +397,8 @@ export class HeadScene {
       const k = coverage(this.style, v);
       c.copy(this.skin);
       if (PW && PW[i] > 0) c.lerp(pc.setRGB(PC[i * 3], PC[i * 3 + 1], PC[i * 3 + 2]), PW[i]);
-      c.lerp(hc, k);
+      // very short cuts let some scalp show through, like the real thing (and never a flat dark dome)
+      c.lerp(hc, k * (this.style && this.style.top < 3 ? 0.7 : 0.92));
       col.setXYZ(i, c.r, c.g, c.b);
     }
     col.needsUpdate = true;
