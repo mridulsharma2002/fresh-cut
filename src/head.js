@@ -33,6 +33,7 @@ export class HeadScene {
     this.headQ = new THREE.Quaternion();
 
     this.skin = new THREE.Color('#c99a7a');
+    this.hairTone = new THREE.Color('#2a1d14');
     this.style = null;
     this.hairColor = '#16110e';
 
@@ -84,18 +85,22 @@ export class HeadScene {
     const rim = new Float32Array(468);
     for (let i = 0; i < 468; i++) rim[i] = Math.min(1, ring[i] / 2.5);
     g.setAttribute('rim', new THREE.BufferAttribute(rim, 1));
+    // how much the new cut covers each face point (top of the forehead under a fringe):
+    // painted hair-coloured so bits of forehead can't poke through the hair as skin blobs
+    g.setAttribute('cov', new THREE.BufferAttribute(new Float32Array(468), 1));
     g.computeVertexNormals();
     this.faceGeom = g;
     this.faceMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.75, metalness: 0 });
     this.faceMat.onBeforeCompile = (sh) => {
       sh.uniforms.skinTone = { value: this.skin };
+      sh.uniforms.hairTone = { value: this.hairTone };
       this._faceShader = sh;
       sh.vertexShader = sh.vertexShader
-        .replace('#include <common>', '#include <common>\nattribute float edge;\nattribute float rim;\nvarying float vEdge;\nvarying float vRim;')
-        .replace('#include <begin_vertex>', '#include <begin_vertex>\nvEdge = edge;\nvRim = rim;');
+        .replace('#include <common>', '#include <common>\nattribute float edge;\nattribute float rim;\nattribute float cov;\nvarying float vEdge;\nvarying float vRim;\nvarying float vCov;')
+        .replace('#include <begin_vertex>', '#include <begin_vertex>\nvEdge = edge;\nvRim = rim;\nvCov = cov;');
       sh.fragmentShader = sh.fragmentShader
-        .replace('#include <common>', '#include <common>\nvarying float vEdge;\nvarying float vRim;\nuniform vec3 skinTone;')
-        .replace('#include <map_fragment>', '#include <map_fragment>\ndiffuseColor.rgb = mix(skinTone, diffuseColor.rgb, smoothstep(0.0, 1.0, vEdge));');
+        .replace('#include <common>', '#include <common>\nvarying float vEdge;\nvarying float vRim;\nvarying float vCov;\nuniform vec3 skinTone;\nuniform vec3 hairTone;')
+        .replace('#include <map_fragment>', '#include <map_fragment>\ndiffuseColor.rgb = mix(skinTone, diffuseColor.rgb, smoothstep(0.0, 1.0, vEdge));\ndiffuseColor.rgb = mix(diffuseColor.rgb, hairTone, vCov);');
     };
     this.face = new THREE.Mesh(g, this.faceMat);
     this.root.add(this.face);
@@ -402,6 +407,15 @@ export class HeadScene {
       col.setXYZ(i, c.r, c.g, c.b);
     }
     col.needsUpdate = true;
+    // same paint on the top of the face mesh, so the forehead edge blends into the cut
+    this.hairTone.copy(hc);
+    const cov = this.faceGeom.attributes.cov;
+    const f = this.style && this.style.top < 3 ? 0.7 : 0.95;
+    for (let i = 0; i < 468; i++) {
+      v.set(this.facePos[i * 3], this.facePos[i * 3 + 1], this.facePos[i * 3 + 2]);
+      cov.array[i] = Math.min(1, coverage(this.style, v) / 0.92) * f;
+    }
+    cov.needsUpdate = true;
   }
 
   // scan = { image: canvas, uv: Float32Array(468*2), C: canonical points, skin: Color }
