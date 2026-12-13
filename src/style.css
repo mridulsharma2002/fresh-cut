@@ -54,7 +54,9 @@ h1 { font-size: clamp(40px, 11vw, 58px); line-height: .98; margin: 0 0 14px; fon
 .status.on { display: block; }
 @media (min-width: 900px) {
   #studio { flex-direction: row; }
-  .sheet { width: 400px; border-radius: 24px; margin: 16px; align-content: start; overflow-y: auto; }
+  #three { width: auto; min-width: 0; flex: 1 1 0; }
+  #pip { right: 428px; }
+  .sheet { flex: none; width: 400px; border-radius: 24px; margin: 16px; align-content: start; overflow-y: auto; }
   .row { flex-wrap: wrap; }
 }
 .tabs { display: flex; gap: 6px; }
