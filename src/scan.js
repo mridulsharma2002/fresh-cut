@@ -18,11 +18,14 @@ import { canonicalize, segmentParts } from './face.js';
 const DEG = 180 / Math.PI;
 export const STEPS = [
   { id: 'front', label: 'Look straight', test: () => 1 },
-  { id: 'left', label: 'Turn your head left', test: (d) => d.yaw / 15 },
-  { id: 'right', label: 'Now turn right', test: (d) => -d.yaw / 15 },
-  { id: 'up', label: 'Look up', test: (d) => d.pitch / 12 },
-  { id: 'down', label: 'Look down', test: (d) => -d.pitch / 10 },
+  { id: 'left', label: 'Turn your head left', test: (d) => d.yaw / 11 },
+  { id: 'right', label: 'Now turn right', test: (d) => -d.yaw / 11 },
+  { id: 'up', label: 'Tilt your chin up a little', test: (d) => d.pitch / 8 },
+  { id: 'down', label: 'Tilt your chin down a little', test: (d) => -d.pitch / 7 },
 ];
+// A step never blocks: after SOFT_MS the best angle so far is good enough (if it got
+// at least halfway), and after HARD_MS the step moves on anyway (Skip does the same).
+const SOFT_MS = 3500, HARD_MS = 6500;
 
 const NORMALS = (() => {
   const n = new Float32Array(468 * 3);
@@ -73,7 +76,7 @@ function sharpness(video, lm) {
 }
 
 export class FaceScanner {
-  // reach: how far you need to turn (1 = 15 deg left/right, 12 up, 10 down)
+  // reach: how far you need to turn (1 = 11 deg left/right, 8 up, 7 down)
   constructor({ reach = 1 } = {}) { this.reach = reach; this.reset(); }
 
   reset() {
@@ -83,59 +86,104 @@ export class FaceScanner {
     this.candSince = 0;
     this.prev = null;
     this.progress = new Float32Array(STEPS.length);
+    this.best = { p: 0, t: 0, cand: null };
+    this.stepSince = 0;
+    this.base = null;
   }
 
   feed(lm, blend, video, now) {
     const w = video.videoWidth, h = video.videoHeight;
     const { C, T } = canonicalize(lm, w, h);
-    const d = headDirection(T);
+    const raw = headDirection(T);
+    // Turns are measured from how you held the phone for the front photo, so a phone
+    // held low or off to one side doesn't make one direction impossible.
+    const d = this.base ? { yaw: raw.yaw - this.base.yaw, pitch: raw.pitch - this.base.pitch } : raw;
     let motion = 0;
     if (this.prev) {
       for (const k of [1, 33, 263, 61, 291, 152, 10]) motion += Math.hypot(lm[k].x - this.prev[k].x, lm[k].y - this.prev[k].y);
       motion = (motion / 7) * w;
     }
     this.prev = lm.map((p) => ({ x: p.x, y: p.y }));
-    const eyesOpen = bs(blend, 'eyeBlinkLeft') < 0.4 && bs(blend, 'eyeBlinkRight') < 0.4;
-    const mouthShut = bs(blend, 'jawOpen') < 0.12;
-    const still = motion < 2.5;
+    const blink = Math.max(bs(blend, 'eyeBlinkLeft'), bs(blend, 'eyeBlinkRight'));
+    const jaw = bs(blend, 'jawOpen');
     const s = STEPS[this.step];
+    if (s && !this.stepSince) this.stepSince = now;
+    const age = s ? now - this.stepSince : 0;
     let hint = s?.label || 'Done';
     if (s) {
       if (s.id === 'front') {
-        const ok = Math.abs(d.yaw) < 7 && Math.abs(d.pitch) < 8;
+        // Strict for the first 2.5 s (the front photo is the texture), then easier.
+        const easy = age > 2500;
+        const ok = Math.abs(d.yaw) < (easy ? 12 : 8) && Math.abs(d.pitch) < (easy ? 14 : 10);
+        const eyesOpen = blink < (easy ? 0.55 : 0.4), mouthShut = jaw < (easy ? 0.25 : 0.15);
+        const still = motion < (easy ? 5 : 3);
         if (!ok) hint = 'Look straight at the camera';
         else if (!eyesOpen) hint = 'Eyes open';
         else if (!mouthShut) hint = 'Close your mouth, relax';
         else if (!still) hint = 'Hold still';
         else hint = 'Hold still...';
-        if (ok && eyesOpen && mouthShut && still) this._candidate(lm, video, T, C, now, 900, 4);
+        if ((ok && eyesOpen && mouthShut && still) || (age > 6000 && blink < 0.6 && motion < 8)) this._candidate(lm, video, T, C, now, 900, 4, raw);
         this.progress[0] = Math.min(1, this.cands.length / 4);
       } else {
         const p = s.test(d) / this.reach;
-        this.progress[this.step] = Math.max(this.progress[this.step], Math.min(1, Math.max(0, p)));
-        if (p >= 1 && eyesOpen && still) { hint = 'Hold it...'; this._candidate(lm, video, T, C, now, 350, 2); }
-        if (p > 1.9) hint = 'A little less';
+        const pc = Math.min(1, Math.max(0, p));
+        this.progress[this.step] = Math.max(this.progress[this.step], pc);
+        // Looking down closes the eyelids a bit; that's fine for a side photo.
+        const eyesOk = blink < 0.75, still = motion < 6;
+        // Remember the furthest good-enough frame, in case the full turn never comes.
+        if (eyesOk && pc > this.best.p + 0.08 && now - this.best.t > 150) this.best = { p: pc, t: now, cand: this._snap(lm, video, T, C, now) };
+        if (p >= 1 && eyesOk && still) { hint = 'Hold it...'; this._candidate(lm, video, T, C, now, 300, 2); }
+        else if (p > 2.2) hint = 'A little less';
+        else if (age > SOFT_MS && this.best.p >= 0.5) { this.skip(); this.flash = { text: 'Good enough, next', until: now + 900 }; }
+        else if (age > HARD_MS) { this.skip(); this.flash = { text: 'Skipped, no problem', until: now + 900 }; }
+        else if (age > 2000 && pc < 1) hint = s.label + (pc > 0.3 ? ', almost' : '') + (age > 3500 ? ` (skips in ${Math.ceil((HARD_MS - age) / 1000)})` : '');
       }
     }
+    if (this.flash && now < this.flash.until) hint = this.flash.text + ' \u2192 ' + (STEPS[this.step]?.label || '');
     const done = this.step >= STEPS.length;
-    return { step: this.step, stepId: s?.id, progress: this.progress, hint, done, yaw: d.yaw, pitch: d.pitch, views: Object.keys(this.views).length };
+    const cur = STEPS[this.step];
+    return { step: this.step, stepId: cur?.id, progress: this.progress, hint, done, yaw: d.yaw, pitch: d.pitch, views: Object.keys(this.views).length, canSkip: this.step > 0 && !done };
+  }
+
+  _snap(lm, video, T, C, now) {
+    const img = document.createElement('canvas');
+    img.width = video.videoWidth; img.height = video.videoHeight;
+    img.getContext('2d').drawImage(video, 0, 0);
+    return { img, lm: lm.slice(0, 468).map((p) => ({ x: p.x, y: p.y })), T, C, t: now, sharp: sharpness(video, lm) };
+  }
+
+  // Move past the current turn: keep the best frame we have for it (if it turned at
+  // least a little), otherwise just go on without that angle.
+  skip() {
+    if (this.step === 0 || this.step >= STEPS.length) return;
+    const id = STEPS[this.step].id;
+    if (this.cands.length) this.views[id] = this.cands.reduce((a, b) => (b.sharp > a.sharp ? b : a));
+    else if (this.best.cand && this.best.p >= 0.35) this.views[id] = this.best.cand;
+    this.progress[this.step] = 1;
+    this._next();
+  }
+
+  _next() {
+    this.cands = [];
+    this.best = { p: 0, t: 0, cand: null };
+    this.stepSince = 0;
+    this.step++;
   }
 
   // Collect a few good frames, keep the sharpest, then move to the next step.
-  _candidate(lm, video, T, C, now, windowMs, maxN) {
+  _candidate(lm, video, T, C, now, windowMs, maxN, raw) {
     if (!this.cands.length) this.candSince = now;
     if (this.cands.length < maxN && (!this.cands.length || now - this.cands[this.cands.length - 1].t > 90)) {
-      const img = document.createElement('canvas');
-      img.width = video.videoWidth; img.height = video.videoHeight;
-      img.getContext('2d').drawImage(video, 0, 0);
-      this.cands.push({ img, lm: lm.slice(0, 468).map((p) => ({ x: p.x, y: p.y })), T, C, t: now, sharp: sharpness(video, lm) });
+      const c = this._snap(lm, video, T, C, now);
+      c.dir = raw;
+      this.cands.push(c);
     }
     if (this.cands.length >= maxN || (now - this.candSince > windowMs && this.cands.length)) {
       const best = this.cands.reduce((a, b) => (b.sharp > a.sharp ? b : a));
       this.views[STEPS[this.step].id] = best;
+      if (this.step === 0 && best.dir) this.base = best.dir;
       this.progress[this.step] = 1;
-      this.cands = [];
-      this.step++;
+      this._next();
     }
   }
 
